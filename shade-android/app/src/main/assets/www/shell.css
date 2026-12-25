@@ -1,0 +1,9 @@
+/* Fits the 390-wide design to the device. The design itself lives in the .dc.html files. */
+:root{--app-h:844px;--scale:1;--left:0px;--kb:0px;--lift:0px;--pen-gap:28px;background:#000}
+html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;background:#000}
+#dc-root{position:absolute;left:var(--left);top:0;width:390px;height:var(--app-h);transform:scale(var(--scale));transform-origin:0 0}
+/* motion.js reads drags itself; only lists inside a drawer scroll natively */
+.sheet{touch-action:none}
+.sheet .list{touch-action:pan-y}
+.mo-fly{position:absolute;left:0;top:0;z-index:10;pointer-events:none;font-size:23px;line-height:1}
+.mo-fly>div{position:absolute;left:0;top:0;width:max-content}

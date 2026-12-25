@@ -1,0 +1,8 @@
+# Only what is named here is shared. Everything else in this folder stays private
+/*
+!/.gitignore
+!/LICENSE
+!/README.md
+!/shade-android/
+!/shade-desktop/
+.DS_Store

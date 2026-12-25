@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>Shade</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<link rel="stylesheet" href="fonts/onest.css">
+<link rel="stylesheet" href="shell.css">
+<script src="shell.js"></script>
+<script src="shade.js"></script>
+<script src="motion.js"></script>
+<script src="viewer.js"></script>
+<script src="lib/support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.in{animation:in .42s cubic-bezier(.16,1,.3,1)}
+@keyframes in{from{opacity:0;transform:scale(.97)}}
+@media (prefers-reduced-motion: reduce){.in{animation:none}}
+</style>
+</helmet>
+<div style="position: relative; width: 390px; height: var(--app-h, 844px); overflow: hidden; background: #000000" data-canvas-width="390" data-canvas-height="844" data-document-role="page" data-label="Full flow, press Play">
+<sc-if value="{{out}}" hint-placeholder-val="{{true}}">
+<div class="in" style="width: 390px; height: var(--app-h, 844px)"><dc-import name="WelcomeLit" on-enter="{{enter}}" hint-size="390px,844px"></dc-import></div>
+</sc-if>
+<sc-if value="{{inside}}" hint-placeholder-val="{{false}}">
+<div class="in" style="width: 390px; height: var(--app-h, 844px)"><dc-import name="ChatList" start="{{start}}" my-name="{{who}}" my-seed="{{seed}}" saved="{{saved}}" on-leave="{{leave}}" hint-size="390px,844px"></dc-import></div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script="" data-props="{&quot;$preview&quot;:{&quot;width&quot;:390,&quot;height&quot;:844}}">
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { inside: !!(window.shade && shade.signedIn), start: '', who: '', seed: 1, saved: false };
+  }
+  renderVals() {
+    const s = this.state;
+    return {
+      out: !s.inside, inside: s.inside, start: s.start, who: s.who, seed: s.seed, saved: s.saved,
+      // New accounts land on the empty list, returning people on their chats
+      enter: (p) => { if (window.shade) { shade.load(); this.setState({ inside: true, start: '' }); return; } this.setState(p.back ? { inside: true, start: '', who: 'Mira', seed: 1, saved: true } : { inside: true, start: 'new', who: p.name, seed: p.seed, saved: p.saved }); },
+      leave: () => this.setState({ inside: false })
+    };
+  }
+}
+</script>
+
+
+</body></html>

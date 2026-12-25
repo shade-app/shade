@@ -1,0 +1,81 @@
+[package]
+name = "shade-desktop"
+version = "0.3.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+default-run = "shade"
+
+[lib]
+name = "shade"
+
+[[bin]]
+name = "shade"
+path = "src/main.rs"
+
+[[bin]]
+name = "look"
+path = "src/bin/look.rs"
+required-features = ["look"]
+
+[[bin]]
+name = "measure"
+path = "src/bin/measure.rs"
+required-features = ["look"]
+
+[[bin]]
+name = "talk"
+path = "src/bin/talk.rs"
+required-features = ["look"]
+
+[[bin]]
+name = "drive"
+path = "src/bin/drive.rs"
+required-features = ["look"]
+
+[features]
+# Draws the window without opening it, for tests
+look = ["dep:freya-testing", "dep:freya-winit"]
+
+[dependencies]
+freya = { version = "0.5.4", features = ["engine"] }
+freya-core = "0.5.4"
+freya-winit = { version = "0.5.4", optional = true }
+freya-testing = { version = "0.5.4", optional = true }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "sync", "time", "macros"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+aes-gcm = "0.11.1"
+sha2 = "0.11.3"
+serde_json = "1.0.157"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+ureq = "3.6.0"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+nostr-sdk = "0.45.7"
+nostr = { version = "0.45.11", features = ["nip44", "nip59"] }
+getrandom = "0.4.4"
+hex = "0.4.3"
+futures = "0.3.34"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+qrcode = { version = "0.15.0", default-features = false }
+rfd = "0.18.0"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Two crates of Freya 0.5.4 with small changes. See vendor/README.md
+[patch.crates-io]
+freya-winit = { path = "vendor/freya-winit" }
+freya-components = { path = "vendor/freya-components" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-avf-audio = "0.3"
+objc2-foundation = "0.3"
+objc2-local-authentication = "0.3"
+objc2-user-notifications = "0.3"
+security-framework = "3.7.0"
