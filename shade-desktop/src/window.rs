@@ -123,6 +123,12 @@ impl Component for Sidebar {
                 rect().expanded().padding((0., 4., 0., 16.)).corner_radius(22.).background(0xFF2A2110).color(0xFFFFD98A).horizontal().cross_align(Alignment::Center).spacing(10.).content(Content::Flex)
                     .child(icon(icons::OFF, 18., 0xFFFFD98A)).child(rect().width(Size::flex(1.)).child(txt(if m.trying { "Connecting" } else { "You’re offline" }, 14., 500, 18., 0.)))
                     .child(rect().height(Size::px(44.)).padding((0., 12.)).center().on_press(move |_| model::reconnect(model)).child(txt("Try again", 14., 600, 18., 0.))))))
+            .maybe_child(m.news.clone().filter(|n| !n.hid && q.is_empty()).map(|n| rect().width(Size::fill()).height(Size::px(76.)).padding((12., 16., 0., 16.)).child(
+                rect().expanded().padding((0., 12., 0., 20.)).corner_radius(32.).background(FIELD).horizontal().cross_align(Alignment::Center).spacing(if n.urgent { 12. } else { 4. }).content(Content::Flex)
+                    .child(rect().width(Size::flex(1.)).spacing(1.).child(line(if n.urgent { "Update Shade now" } else { "New version" }, 15., 500, 19., -0.01).width(Size::fill()))
+                        .child(line(if n.note.is_empty() { format!("Shade {}", n.version) } else { n.note.clone() }, 13., 400, 17., 0.).width(Size::fill()).color(QUIET)))
+                    .maybe_child((!n.urgent).then(|| rect().width(Size::px(44.)).height(Size::px(44.)).center().on_press(move |_| model::hide_news(model)).child(icon(icons::CLOSE, 17., QUIET))))
+                    .child(rect().height(Size::px(40.)).padding((0., 16.)).corner_radius(20.).background(WHITE).center().on_press(move |_| model::update()).child(txt("Update", 15., 500, 19., -0.01).color(INK))))))
             .child(rect().width(Size::fill()).height(Size::flex(1.)).overflow(Overflow::Clip).child(if lonely { pop::Lonely { model }.into_element() } else { list.into_element() }))
             .child(Hover { idle: Color::TRANSPARENT, over: 0xFF282828.into(), round: 18., act: (move |_| cover_all(model, shade)).into(), margin: (4., 12., 14., 12.).into(), height: 48., inner:
                 rect().expanded().padding((0., 14.)).horizontal().cross_align(Alignment::Center).spacing(12.).content(Content::Flex).color(0xFFD4D4D4)

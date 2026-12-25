@@ -88,7 +88,7 @@ class Photos(private val context: Context, private val vault: Vault) {
             val c = URL("$host/upload").openConnection() as HttpURLConnection
             c.requestMethod = "PUT"
             c.doOutput = true
-            c.connectTimeout = 15_000
+            c.connectTimeout = 8_000
             c.readTimeout = 30_000
             c.setFixedLengthStreamingMode(sealed.size)
             c.setRequestProperty("Content-Type", "application/octet-stream")

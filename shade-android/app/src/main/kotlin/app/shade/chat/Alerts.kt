@@ -29,6 +29,7 @@ object Alerts {
     private const val LOUD = "messages"
     private const val QUIET = "messages_quiet"
     const val LINK = "connection"
+    private const val NEWS = "updates"
 
     fun allowed(context: Context) = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
         (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
@@ -36,6 +37,7 @@ object Alerts {
     fun channels(context: Context) = context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(
         NotificationChannel(LOUD, "Messages", NotificationManager.IMPORTANCE_HIGH),
         NotificationChannel(QUIET, "Messages without sound", NotificationManager.IMPORTANCE_LOW),
+        NotificationChannel(NEWS, "Important updates", NotificationManager.IMPORTANCE_DEFAULT),
         NotificationChannel(LINK, "Connection", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) }
     ))
 
@@ -69,6 +71,14 @@ object Alerts {
             .apply { if (!request) addAction(reply(context, room)) } // A stranger is accepted first
             .build()
         try { NotificationManagerCompat.from(context).notify(room, 2, note) } catch (_: SecurityException) {}
+    }
+
+    /** Only for updates that people should not put off. */
+    fun update(context: Context, text: String) {
+        if (!allowed(context)) return
+        val open = PendingIntent.getActivity(context, 3, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+        val note = NotificationCompat.Builder(context, NEWS).setSmallIcon(R.drawable.ic_note).setContentTitle("Update Shade").setContentText(text).setAutoCancel(true).setContentIntent(open).build()
+        try { NotificationManagerCompat.from(context).notify("update", 3, note) } catch (_: SecurityException) {}
     }
 
     // On a locked phone, the phone is unlocked first: nobody else writes in your name

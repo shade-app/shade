@@ -8,7 +8,7 @@ use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::{Dur
 fn port() -> u16 { std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7777) }
 fn setup(folder: PathBuf) -> Setup {
     let local = |s: &str| vec![s.to_string()];
-    Setup { folder, vault: Vault::with_key([9; 32]), lookup: local(&format!("ws://127.0.0.1:{}", port())), inbox: local(&format!("ws://127.0.0.1:{}", port())), hosts: local(&format!("http://127.0.0.1:{}", port() + 1)), test: true }
+    Setup { folder, vault: Vault::with_key([9; 32]), lookup: local(&format!("ws://127.0.0.1:{}", port())), inbox: local(&format!("ws://127.0.0.1:{}", port())), hosts: local(&format!("http://127.0.0.1:{}", port() + 1)), news: std::env::var("NEWS").unwrap_or_default(), test: true }
 }
 fn me_name(e: &Engine) -> String { e.mine().name }
 struct Hands { t: TestingRunner, out: PathBuf, good: u32, bad: u32 }

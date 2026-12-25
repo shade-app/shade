@@ -4622,7 +4622,7 @@ dependencies = [
 
 [[package]]
 name = "shade-desktop"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "block2 0.6.2",

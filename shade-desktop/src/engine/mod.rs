@@ -3,6 +3,7 @@
 //! Copyright (C) 2026 Shade contributors. A Rust version of the engine in Shade for Android, which is
 //! based in part on Coop, Copyright (C) 2026 Ren Amamiya & other Coop contributors
 //! (https://git.reya.info/reya/coop-mobile). GPL-3.0-or-later.
+pub mod news;
 pub mod photos;
 pub mod store;
 pub mod vault;
@@ -12,7 +13,7 @@ use nostr::nips::nip59::GiftWrapBuilder;
 use photos::Photos;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeSet, HashMap, HashSet}, num::NonZeroUsize, path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, Ordering::SeqCst}}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{collections::{BTreeSet, HashMap, HashSet}, num::NonZeroUsize, path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicI64, Ordering::SeqCst}}, time::{Duration, SystemTime, UNIX_EPOCH}};
 use store::{Message, Room, Store};
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle, time::sleep};
 use vault::{Res, Vault, random};
@@ -22,7 +23,8 @@ const LOOKUP: [&str; 5] = ["wss://relay.primal.net", "wss://relay.nostr.net", "w
 const INBOX: [&str; 3] = ["wss://nos.lol", "wss://relay.primal.net", "wss://offchain.pub"];
 /// Relays Shade used to pick that have closed or stopped answering. Accounts still on them are moved.
 const CLOSED: [&str; 2] = ["wss://nip17.com", "wss://auth.nostr1.com"];
-const PHOTO_HOSTS: [&str; 2] = ["https://blossom.band", "https://blossom.primal.net"];
+/// These take scrambled files. Many others only take what they recognise as a photo.
+const PHOTO_HOSTS: [&str; 4] = ["https://blossom.ditto.pub", "https://blossom.data.haus", "https://nostr.download", "https://files.sovbit.host"];
 /// Messages shown per chat
 const KEEP: usize = 500;
 const DAY: i64 = 86_400;
@@ -34,14 +36,15 @@ fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.in
 fn trim(url: &RelayUrl) -> String { url.to_string().trim_end_matches('/').into() }
 
 /// Where to keep things and whom to talk to.
-pub struct Setup { pub folder: PathBuf, pub vault: Vault, pub lookup: Vec<String>, pub inbox: Vec<String>, pub hosts: Vec<String>, pub test: bool }
+pub struct Setup { pub folder: PathBuf, pub vault: Vault, pub lookup: Vec<String>, pub inbox: Vec<String>, pub hosts: Vec<String>, /// Who may tell about new versions
+    pub news: String, pub test: bool }
 
 impl Setup {
     /// The real thing: this Mac's Application Support folder, its Keychain, and public relays.
     pub fn real() -> Res<Self> {
         let folder = PathBuf::from(std::env::var_os("HOME").ok_or("No home folder")?).join("Library/Application Support/Shade");
         let fresh = !folder.join("shade.db").exists();
-        Ok(Self { folder, vault: Vault::from_keychain(fresh)?, lookup: strings(&LOOKUP), inbox: strings(&INBOX), hosts: strings(&PHOTO_HOSTS), test: false })
+        Ok(Self { folder, vault: Vault::from_keychain(fresh)?, lookup: strings(&LOOKUP), inbox: strings(&INBOX), hosts: strings(&PHOTO_HOSTS), news: news::KEY.into(), test: false })
     }
 }
 
@@ -65,7 +68,7 @@ pub struct Net { pub online: bool, pub relays: Vec<(String, bool)> }
 
 /// What the screen hears about.
 #[derive(Clone, Debug)]
-pub enum Update { Chat(Box<Chat>), Me(Mine), Person(Person), Net(Net), Toast(String), Alert { room: String, title: String, text: String } }
+pub enum Update { Chat(Box<Chat>), Me(Mine), Person(Person), Net(Net), News(Option<news::News>), Toast(String), Alert { room: String, title: String, text: String } }
 
 /// One account on this computer. Cheap to clone.
 #[derive(Clone)]
@@ -93,6 +96,10 @@ pub struct Inner {
     /// Per inbox relay: when to ask again, and how long to wait after that. 0 once it has answered
     heard: Mutex<HashMap<String, (i64, i64)>>,
     last_net: Mutex<Option<Net>>,
+    /// Failed uploads in a row, for each message
+    uploads: Mutex<HashMap<String, u32>>,
+    /// When to look for a new version again
+    news_due: AtomicI64,
 }
 
 #[derive(Default)]
@@ -119,7 +126,7 @@ impl Engine {
         let live = Live { me: store.get("me").unwrap_or_default(), ..Default::default() };
         let engine = Self(Arc::new(Inner {
             store, photos, setup, run, out, changed, online: false.into(), live: live.into(), looking: None.into(), checking: Default::default(), turn: Default::default(), sending: Default::default(),
-            inboxes: Default::default(), asked: Default::default(), fetching: Default::default(), deep: Default::default(), heard: Default::default(), last_net: Default::default(),
+            inboxes: Default::default(), asked: Default::default(), fetching: Default::default(), deep: Default::default(), heard: Default::default(), last_net: Default::default(), uploads: Default::default(), news_due: Default::default(),
         }));
         engine.go(|e| e.push_chats(changes));
         Ok((engine, updates))
@@ -178,6 +185,7 @@ impl Engine {
         hold(&self.fetching).clear();
         hold(&self.deep).clear();
         *hold(&self.last_net) = None;
+        self.news_due.store(0, SeqCst);
     }
     async fn stop_work(&self) {
         let (work, client) = { let mut l = hold(&self.live); l.keys = None; (std::mem::take(&mut l.work), l.client.take()) };
@@ -214,6 +222,7 @@ impl Engine {
                 for turn in 1u64.. {
                     e.check(false).await;
                     e.tidy();
+                    e.seek_news();
                     // Edits and the like have no "try again" to click, so they try again by themselves
                     if turn % 40 == 0 && e.online() { for id in e.store.waiting() { e.push(id).await; } }
                     sleep(Duration::from_secs(3)).await;
@@ -700,6 +709,8 @@ impl Engine {
         self.go(|e| async move { e.push(id).await });
     }
 
+    /// The same as push, for tries that push itself plans.
+    fn push_later(&self, id: String) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> { Box::pin(self.push(id)) }
     async fn push(&self, first: String) {
         // Taking a while: say so
         let slow = { let id = first.clone(); self.go(|e| async move { sleep(Duration::from_millis(2500)).await; if let Some(m) = e.store.message(&id) && m.mark == "send" { e.store.mark(&id, "wait"); e.touch(&m.room); } }) };
@@ -720,7 +731,15 @@ impl Engine {
             let data = self.photos.load(&id).ok_or("The photo is gone")?;
             let kind = about.get("type").and_then(Value::as_str).unwrap_or("image/jpeg").to_string();
             let sent = { let (e, data) = (self.clone(), data.clone()); tokio::task::spawn_blocking(move || e.photos.upload(&data, &kind, &e.setup.hosts)).await? };
-            let mut info = match sent { Ok(i) => i, Err(p) => { end(&id, "fail"); return Err(p); } };
+            let mut info = match sent { Ok(i) => i, Err(p) => {
+                // Often it works a moment later, so only the fourth try in a row asks for a click
+                let tries = { let mut all = hold(&self.uploads); let n = all.entry(id.clone()).or_insert(0); *n += 1; *n };
+                if tries > 3 { hold(&self.uploads).remove(&id); end(&id, "fail"); return Err(p); }
+                end(&id, "wait");
+                self.go(|e| async move { sleep(Duration::from_secs(tries as u64 * 4)).await; if e.store.message(&id).is_some_and(|m| m.mark == "wait") { e.push_later(id).await; } });
+                return Err(p);
+            } };
+            hold(&self.uploads).remove(&id);
             let of = |k: &str| info[k].as_str().unwrap_or("").to_string();
             let mut extra = vec![Tag::custom("file-type", [of("type")]), Tag::custom("encryption-algorithm", ["aes-gcm"]), Tag::custom("decryption-key", [of("key")]), Tag::custom("decryption-nonce", [of("nonce")]), Tag::custom("x", [of("hash")])];
             if let Some(flag) = about.get("flag").and_then(Value::as_str) { extra.push(Tag::custom("shade", [flag])); }

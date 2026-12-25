@@ -64,7 +64,9 @@ object Engine {
     // Relays Shade used to pick that have closed or stopped answering. Accounts still on them are moved.
     private val CLOSED = setOf("wss://nip17.com", "wss://auth.nostr1.com")
     private fun moved(relays: List<String>) = relays.filter { it !in CLOSED }.ifEmpty { INBOX }
-    private val PHOTO_HOSTS = listOf("https://blossom.band", "https://blossom.primal.net")
+    // These take scrambled files. Many others only take what they recognise as a photo
+    private val PHOTO_HOSTS = listOf("https://blossom.ditto.pub", "https://blossom.data.haus", "https://nostr.download", "https://files.sovbit.host")
+    private val uploads = ConcurrentHashMap<String, Int>()
     private const val KEEP = 500 // Messages shown per chat
     private const val DAY = 86_400L
 
@@ -117,6 +119,7 @@ object Engine {
         // Only when the settings can be read, or every background would look unused
         store.get("settings")?.let { photos.tidyWalls(it) }
         store.get("me")?.let { me = it }
+        if (newest() == null) News.tidy(app) // Allowing installs can restart Shade while the installer still needs the file
         scope.launch { pushRooms() }
         app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { scope.launch { reconnect() } }
@@ -176,6 +179,7 @@ object Engine {
         online = false
         store.wipe()
         photos.wipe()
+        newsDue = 0
         listOf(inboxes, asked).forEach { it.clear() }
         fetching.clear()
         stuck.clear()
@@ -202,7 +206,7 @@ object Engine {
             launch { listen(stream) }
             (lookup() + inbox()).distinct().forEach { attach(it) }
             subscribe()
-            launch { while (isActive) { check(); tidy(); withTimeoutOrNull(if (screen != null) 3.seconds else 30.seconds) { nudge.receive() } } }
+            launch { while (isActive) { check(); tidy(); if (online && now() >= newsDue) { newsDue = now() + 1800; launch { seekNews() } }; withTimeoutOrNull(if (screen != null) 3.seconds else 30.seconds) { nudge.receive() } } }
             launch { if (store.get("arriving") != null) arrive() }
         }
     }
@@ -279,6 +283,47 @@ object Engine {
                 if (send(0, all.toString(), emptyList())) { store.set("profile", all.toString()); store.set("publish:profile", null) }
             }
         } catch (e: CancellationException) { throw e } catch (e: Exception) { log("Publish: ${e.message}") }
+    }
+
+    /* ---------- New versions ---------- */
+
+    @Volatile private var newsDue = 0L
+    private val fetchingNew = Mutex()
+
+    // Asks every few hours, or sooner after a try that found nothing
+    private suspend fun seekNews() {
+        val key = test("news")?.first() ?: News.KEY
+        val best = fetch(listOf(key), listOf(News.KIND), (lookup() + (test("relays") ?: INBOX)).distinct()).filter { e ->
+            e.author().toHex() == key && e.kind() == Kind(News.KIND.toUShort()) && e.content().length < 10_000 && e.tags().toVec().any { it.asVec().take(2) == listOf("d", News.NAME) } && e.verify()
+        }.maxByOrNull { it.createdAt().asSecs() } ?: return
+        newsDue = now() + DAY / 4
+        val at = best.createdAt().asSecs().toLong()
+        if (at <= (store.get("news:at")?.toLongOrNull() ?: 0)) return // A relay may still have an older one
+        store.set("news", best.content())
+        store.set("news:at", at.toString())
+        val new = news()
+        tell("news") { put("news", new ?: JSONObject.NULL) }
+        if (new != null && new.getBoolean("urgent") && store.get("news:told") != new.getString("version")) {
+            store.set("news:told", new.getString("version"))
+            Alerts.update(app, new.getString("note"))
+        }
+    }
+
+    private fun newest(): JSONObject? = runCatching { JSONObject(store.get("news") ?: return null).getJSONObject("android") }.getOrNull()?.takeIf { News.newer(it.optString("version"), BuildConfig.VERSION_NAME) }
+
+    /** The version to update to, if there is one. */
+    fun news(): JSONObject? = newest()?.let { n ->
+        val version = n.getString("version")
+        val urgent = n.optBoolean("urgent")
+        JSONObject().put("version", version).put("note", n.optString("note").filter { !it.isISOControl() }.take(80)).put("urgent", urgent).put("hid", !urgent && store.get("news:hid") == version)
+    }
+    fun hideNews() { newest()?.let { store.set("news:hid", it.getString("version")) } }
+
+    /** Null while another download is still going. */
+    fun fetchNew(): java.io.File? {
+        val about = newest() ?: error("Nothing new")
+        if (!fetchingNew.tryLock()) return null
+        try { return News.download(app, about, test("photos")?.first()) { n -> tell("newsload") { put("at", n) } } } finally { fetchingNew.unlock() }
     }
 
     /* ---------- Relays ---------- */
@@ -737,7 +782,16 @@ object Engine {
             if (!online) return end("wait")
             if (store.raw(id) == null) {
                 val about = JSONObject(m.text)
-                val info = try { photos.upload(photos.load(id) ?: return, about.optString("type", "image/jpeg"), hosts()) } catch (e: CancellationException) { throw e } catch (e: Exception) { log("Upload: ${e.message}"); return end("fail") }
+                val info = try { photos.upload(photos.load(id) ?: return, about.optString("type", "image/jpeg"), hosts()) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    log("Upload: ${e.message}")
+                    // Often it works a moment later, so only the fourth try in a row asks for a tap
+                    val tries = uploads.merge(id, 1, Int::plus)!!
+                    if (tries > 3) { uploads.remove(id); return end("fail") }
+                    val again = id
+                    scope.launch { delay(tries * 4000L); if (store.message(again)?.mark == "wait") push(again) }
+                    return end("wait")
+                }
+                uploads.remove(id)
                 val rumor = rumor(r, 15, info.getString("url"), "", m.at, m.expires, listOf(
                     Tag.custom("file-type", listOf(info.getString("type"))), Tag.custom("encryption-algorithm", listOf("aes-gcm")),
                     Tag.custom("decryption-key", listOf(info.getString("key"))), Tag.custom("decryption-nonce", listOf(info.getString("nonce"))),
@@ -794,6 +848,7 @@ object Engine {
     fun boot(): JSONObject = JSONObject().put("signedIn", signedIn).apply {
         if (!signedIn) return@apply
         val rooms = store.rooms()
+        put("news", news() ?: JSONObject.NULL)
         put("me", mine()).put("settings", settings()).put("rooms", JSONArray(rooms.map { room(it) }))
         put("people", JSONArray(rooms.flatMap { it.members }.distinct().map { person(it) }))
         put("net", JSONObject().put("online", online || work == null).put("relays", JSONArray(inbox().map { JSONArray(listOf(it.removePrefix("wss://"), 0)) })))

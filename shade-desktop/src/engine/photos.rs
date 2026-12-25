@@ -14,7 +14,7 @@ pub struct Photos { folder: PathBuf, vault: Vault, web: ureq::Agent }
 impl Photos {
     pub fn new(folder: PathBuf, vault: Vault) -> Res<Self> {
         fs::create_dir_all(&folder)?;
-        let web = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(15))).timeout_global(Some(Duration::from_secs(90))).user_agent("Shade").build().into();
+        let web = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(8))).timeout_global(Some(Duration::from_secs(90))).user_agent("Shade").build().into();
         Ok(Self { folder, vault, web })
     }
     fn file(&self, name: &str) -> PathBuf { self.folder.join(name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>()) }

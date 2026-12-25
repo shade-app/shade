@@ -13,6 +13,8 @@ fn main() {
         "welcome" | "make" | "key" => |m| m.signed = false,
         "lonely" => |m| { m.chats.clear(); m.open = None; },
         "empty" => |m| m.open = None,
+        "news" | "newsset" => |m| { m.news = Some(shade::engine::news::News { version: "0.5.0".into(), note: "Encrypted backups".into(), urgent: false, hid: false }); if std::env::args().nth(1).unwrap() == "newsset" { m.settings = Some(Tab::Home); } },
+        "newsnow" => |m| m.news = Some(shade::engine::news::News { version: "0.5.0".into(), note: "Fixes a security problem with photos".into(), urgent: true, hid: false }),
         "offline" => |m| { m.offline = true; let c = Rc::make_mut(&mut m.chats[4]); let mut last = c.thread[4].clone(); (last.id, last.mark, last.mood) = ("a".into(), "fail".into(), String::new()); last.body = Body::Text("I’ll bring the coffee".into());
             let mut next = last.clone(); (next.id, next.mark) = ("b".into(), "wait".into()); next.body = Body::Text("Save me the one with almonds".into()); c.thread.extend([last, next]); m.open = Some(m.chats[4].id.clone()); },
         "quote" => |m| { let c = Rc::make_mut(&mut m.chats[4]); c.thread[2].re = c.thread[1].id.clone(); c.thread[5].re = c.thread[4].id.clone(); c.thread[3].flag = "peek".into(); c.thread[0].body = Body::Voice { secs: 14, wave: (0..60).map(|n| (n * 37 % 100) as u8).collect() }; m.open = Some(m.chats[4].id.clone()); m.reply = Some(m.chats[4].thread[3].clone()); },

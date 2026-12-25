@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Base64
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -43,6 +44,7 @@ import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.credentials.CreatePasswordRequest
@@ -62,6 +64,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import kotlin.math.abs
@@ -91,6 +94,15 @@ class MainActivity : ComponentActivity() {
             val answer = if (name == null) JSONObject().put("t", "toast").put("text", "Couldn’t open that photo") else JSONObject().put("t", "wall").put("room", room).put("photo", name)
             runOnUiThread { push(answer) }
         }
+    }
+    // A new version waiting for the person to allow installs, and then for Android's own installer
+    private var fresh: java.io.File? = null
+    private val askInstall = registerForActivityResult(StartActivityForResult()) { if (packageManager.canRequestPackageInstalls()) install() }
+    private fun install() {
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", fresh ?: return)
+        val open = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        errand = true
+        runCatching { startActivity(open) }.onFailure { errand = false }
     }
     private val askMic = registerForActivityResult(RequestPermission()) { }
     private lateinit var recorder: Recorder
@@ -204,7 +216,7 @@ class MainActivity : ComponentActivity() {
         link = intent.getStringExtra("room")?.takeIf { intent.action?.startsWith("open:") == true }?.let { JSONObject().put("t", "open").put("room", it) }
             ?: intent.data?.takeIf { it.scheme == "nostr" }?.let { JSONObject().put("t", "link").put("text", it.toString().take(500)) }
         if (BuildConfig.DEBUG) intent.getStringExtra("testRelays")?.let {
-            getSharedPreferences("test", MODE_PRIVATE).edit().putString("relays", it).putString("photos", intent.getStringExtra("testPhotos")).commit()
+            getSharedPreferences("test", MODE_PRIVATE).edit().putString("relays", it).putString("photos", intent.getStringExtra("testPhotos")).putString("news", intent.getStringExtra("testNews")).commit()
         }
         if (Engine.screen != null) sendLink()
     }
@@ -421,6 +433,15 @@ class MainActivity : ComponentActivity() {
             "wall" -> runOnUiThread { photoRoom = room; errand = true; pickWall.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
             "relays" -> Engine.setRelays(a.getJSONArray("relays").let { r -> List(r.length()) { "wss://" + r.getString(it).removePrefix("wss://") } })
             "reconnect" -> Engine.reconnect()
+            "hidenews" -> Engine.hideNews()
+            "update" -> {
+                val file = try { withContext(Dispatchers.IO) { Engine.fetchNew() } } catch (e: CancellationException) { throw e } catch (_: Exception) { return JSONObject().put("error", "Couldn’t get the new version. Try again") }
+                fresh = file ?: return null
+                runOnUiThread {
+                    if (packageManager.canRequestPackageInstalls()) install()
+                    else { errand = true; runCatching { askInstall.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) }.onFailure { errand = false } }
+                }
+            }
             "share" -> Engine.store.get("me")?.let { me ->
                 val npub = rust.nostr.sdk.PublicKey.parse(me).toBech32()
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Chat with me on Shade. Copy this message, then tap New chat and paste it:\nnostr:$npub")

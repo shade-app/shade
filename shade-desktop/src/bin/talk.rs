@@ -15,11 +15,12 @@ fn chat(c: &Chat) -> Value {
 fn main() {
     let folder = std::env::args().nth(1).expect("a folder");
     let local = |s: &str| vec![s.to_string()];
-    let setup = Setup { folder: folder.into(), vault: Vault::with_key([7; 32]), lookup: local(&format!("ws://127.0.0.1:{}", port())), inbox: local(&format!("ws://127.0.0.1:{}", port())), hosts: local(&format!("http://127.0.0.1:{}", port() + 1)), test: true };
+    let setup = Setup { folder: folder.into(), vault: Vault::with_key([7; 32]), lookup: local(&format!("ws://127.0.0.1:{}", port())), inbox: local(&format!("ws://127.0.0.1:{}", port())), hosts: std::env::var("HOSTS").map(|h| h.split(',').map(String::from).collect()).unwrap_or_else(|_| local(&format!("http://127.0.0.1:{}", port() + 1))), news: std::env::var("NEWS").unwrap_or_default(), test: true };
     let run = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let (e, mut updates) = Engine::open(setup, run.handle().clone()).unwrap();
     run.spawn(async move { while let Some(u) = updates.recv().await { println!("{}", match u {
         Update::Chat(c) => json!({"t": "chat", "chat": chat(&c)}), Update::Toast(t) => json!({"t": "toast", "text": t}), Update::Net(n) => json!({"t": "net", "online": n.online}),
+        Update::News(n) => json!({"t": "news", "news": n.map(|n| json!([n.version, n.note, n.urgent, n.hid]))}),
         Update::Me(m) => json!({"t": "me", "name": m.name, "face": m.face}), Update::Person(p) => json!({"t": "person", "name": p.name}), Update::Alert { title, text, .. } => json!({"t": "alert", "title": title, "text": text}),
     }) } });
     for line in std::io::stdin().lock().lines() {
@@ -31,6 +32,8 @@ fn main() {
             "signin" => ok(run.block_on(e.sign_in(s("secret")))),
             "signout" => { run.block_on(e.sign_out()); json!(e.signed_in()) }
             "start" => { run.block_on(e.start()); json!(e.signed_in()) }
+            "news" => json!(e.news().map(|n| json!([n.version, n.note, n.urgent, n.hid]))),
+            "hidenews" => { e.hide_news(); json!(true) }
             "me" => { let m = e.mine(); json!({"id": m.id, "npub": m.npub, "name": m.name, "face": m.face, "secret": e.secret()}) }
             "find" => run.block_on(e.find(s("text"))).map_or(Value::Null, |p| json!([p.id, p.name])),
             "befriend" => e.befriend(s("id")).map_or(Value::Null, |i| json!(i)),

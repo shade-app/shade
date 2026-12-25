@@ -16,6 +16,7 @@ Never share `shade-signing`. Keep a backup: updates must be signed with the same
 ## What others can see
 
 - Public: your name, your picture number, your public key, and the relays you use.
+- New versions are announced in a signed Nostr event (kind 30078, `d` tag `shade/releases`), read from the same relays every few hours. GitHub is only contacted when you press Update.
 - Relays: who a sealed message is for, roughly when, and your internet address. Not the text or the sender's key.
 - Photo hosts: scrambled bytes and your internet address.
 

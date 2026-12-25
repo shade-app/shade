@@ -7,7 +7,7 @@
   const waiting = new Map(), heard = new Set();
   let next = 1;
   const shade = window.shade = {
-    signedIn: false, me: {}, settings: {}, code: null, rooms: new Map(), people: new Map(), net: { online: true, relays: [] }, later: null,
+    signedIn: false, me: {}, settings: {}, code: null, rooms: new Map(), people: new Map(), net: { online: true, relays: [] }, news: null, later: null,
 
     /** Asks the engine to do something. Answers with an object, which has .error if it failed. */
     call(name, args) {
@@ -16,7 +16,7 @@
     on(fn) { heard.add(fn); if (shade.early) { shade.early = false; setTimeout(() => fn({ t: 'all' }), 0); } if (shade.later) { const o = shade.later; shade.later = null; setTimeout(() => shade.push(o), 80); } return () => heard.delete(fn); },
     load() {
       const o = JSON.parse(native.boot());
-      Object.assign(shade, { signedIn: o.signedIn, me: o.me || {}, settings: o.settings || {}, code: o.code || null, net: o.net || shade.net });
+      Object.assign(shade, { signedIn: o.signedIn, me: o.me || {}, settings: o.settings || {}, code: o.code || null, net: o.net || shade.net, news: o.news || null });
       shade.rooms = new Map((o.rooms || []).map((r) => [r.id, r]));
       shade.people = new Map((o.people || []).map((p) => [p.id, p]));
     },
@@ -28,6 +28,7 @@
       if (o.t === 'person') shade.people.set(o.person.id, o.person);
       if (o.t === 'net') shade.net = o.net;
       if (o.t === 'me') shade.me = o.me;
+      if (o.t === 'news') shade.news = o.news;
       if (!heard.size) { if (o.t === 'open' || o.t === 'link') shade.later = o; else shade.early = true; return; }
       heard.forEach((fn) => fn(o));
     },

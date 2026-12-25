@@ -1,5 +1,5 @@
 //! What the window knows, and everything a click can do. The engine does the real work.
-use crate::{settings::Tab, shade::Look, wall::Wall, design::Face, engine::{Body, Chat, Engine, Hit, Line, Mine, Net, Person, Update, now}, people};
+use crate::{settings::Tab, shade::Look, wall::Wall, design::Face, engine::{Body, Chat, Engine, Hit, Line, Mine, Net, Person, Update, news::{self, News}, now}, people};
 use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 use freya::prelude::*;
 use serde_json::{Value, json};
@@ -24,6 +24,8 @@ pub struct Model {
     pub dress: bool, pub settings: Option<Tab>, pub locked: bool,
     /// Offline for long enough to say so
     pub offline: bool,
+    /// A version to update to
+    pub news: Option<News>,
     /// The demo stands still at one moment, so its pictures can be compared
     clock: Option<i64>,
     turn: u32,
@@ -58,14 +60,14 @@ impl Model {
             open: Some(chats[5].id.clone()), chats: chats.into_iter().map(Rc::new).collect(), clock: Some(clock), prefs: json!({"pinned": people::pinned()}), ..Self::empty(None) }
     }
     fn empty(engine: Option<Engine>) -> Self {
-        Self { engine, signed: false, chats: vec![], me: Mine::default(), net: Net { online: true, relays: vec![] }, prefs: json!({}), open: None, pop: Pop::None, menu: None, asks: false, reply: None, edit: None, seek: false, toast: None, trying: false, about: false, dress: false, settings: None, locked: false, offline: false, clock: None, turn: 0 }
+        Self { engine, signed: false, chats: vec![], me: Mine::default(), net: Net { online: true, relays: vec![] }, prefs: json!({}), open: None, pop: Pop::None, menu: None, asks: false, reply: None, edit: None, seek: false, toast: None, trying: false, about: false, dress: false, settings: None, locked: false, news: None, offline: false, clock: None, turn: 0 }
     }
     pub fn live(engine: Engine) -> Self { let mut m = Self::empty(Some(engine)); m.load(); m.locked = m.signed && m.on("Lock"); m }
     fn load(&mut self) {
         let Some(e) = self.engine.clone() else { return };
         self.signed = e.signed_in();
         if !self.signed { return; }
-        (self.me, self.prefs) = (e.mine(), e.settings());
+        (self.me, self.prefs, self.news) = (e.mine(), e.settings(), e.news());
         self.chats = e.chats().into_iter().map(Rc::new).collect();
     }
 
@@ -150,6 +152,7 @@ pub fn listen(mut model: State_, mut updates: UnboundedReceiver<Update>) {
                         Update::Chat(c) if m.signed => m.put(*c),
                         Update::Me(me) => m.me = me,
                         Update::Net(n) => { if n.online { m.offline = false; } else if m.net.online { fell = true; } m.net = n; }
+                        Update::News(n) => m.news = n,
                         Update::Toast(t) => alerts.push((String::new(), String::new(), t)),
                         Update::Alert { room, title, text } => alerts.push((room, title, text)),
                         _ => {}
@@ -160,6 +163,7 @@ pub fn listen(mut model: State_, mut updates: UnboundedReceiver<Update>) {
             if fell { spawn_in_window(async move { timer(Duration::from_secs(4)).await; if !model.peek().net.online { model.write().offline = true; } }); }
             for (room, title, text) in alerts {
                 if title.is_empty() { note(model, text, None); continue; }
+                if room.is_empty() { crate::mac::notify("", &title, &text, false, false); continue; } // About Shade itself
                 let (quiet, hide, loud, answer) = {
                     let m = model.peek();
                     let kind = if title == "Message request" { "Requests" } else if m.chat(&room).is_some_and(|c| c.crowd()) { "Groups" } else { "Messages" };
@@ -174,6 +178,14 @@ pub fn listen(mut model: State_, mut updates: UnboundedReceiver<Update>) {
             }
         }
     });
+}
+
+/// Opens the page with the newest version in the browser.
+pub fn update() { let _ = std::process::Command::new("/usr/bin/open").arg(news::PAGE).spawn().map(|mut p| std::thread::spawn(move || p.wait())); }
+pub fn hide_news(mut model: State_) {
+    let mut m = model.write();
+    if let Some(e) = &m.engine { e.hide_news(); }
+    if let Some(n) = &mut m.news { n.hid = true; }
 }
 
 /// Clicks on notifications open their chat, and answers typed there are sent.
