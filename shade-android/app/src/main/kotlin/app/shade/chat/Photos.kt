@@ -24,6 +24,9 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.max
 
+/** Bigger ones take too long on a phone's connection */
+private const val GIF_LIMIT = 10_000_000
+
 fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 fun String.unhex() = chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 fun sha256(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data).hex()
@@ -41,6 +44,20 @@ class Photos(private val context: Context, private val vault: Vault) {
     fun save(name: String, data: ByteArray) = file(name).writeBytes(vault.seal(data))
     fun remove(name: String) { file(name).delete() }
     fun wipe() { folder.listFiles()?.forEach { it.delete() } }
+
+    /** The file itself if it is a moving GIF. */
+    fun gif(uri: Uri): Gif? {
+        val data = context.contentResolver.openInputStream(uri)!!.use { s ->
+            val head = ByteArray(4)
+            if (s.read(head) != 4 || String(head, Charsets.ISO_8859_1) != "GIF8") return null
+            val out = ByteArrayOutputStream().apply { write(head) }
+            val part = ByteArray(64 * 1024)
+            while (true) { val n = s.read(part); if (n < 0) break; out.write(part, 0, n); if (out.size() > GIF_LIMIT) throw TooBig() }
+            out.toByteArray()
+        }
+        return cleanGif(data)
+    }
+    class TooBig : Exception()
 
     /** Shrinks the photo and drops hidden details such as where it was taken. */
     fun prepare(uri: Uri): ByteArray = jpeg(open(uri, 1600), 85)

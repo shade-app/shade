@@ -13,6 +13,7 @@ fn main() {
         "welcome" | "make" | "key" => |m| m.signed = false,
         "lonely" => |m| { m.chats.clear(); m.open = None; },
         "empty" => |m| m.open = None,
+        "lesson" | "lessondown" | "lessonhold" | "lessonend" => |m| m.lesson = Some(0),
         "news" | "newsset" => |m| { m.news = Some(shade::engine::news::News { version: "0.5.0".into(), note: "Encrypted backups".into(), urgent: false, hid: false }); if std::env::args().nth(1).unwrap() == "newsset" { m.settings = Some(Tab::Home); } },
         "newsnow" => |m| m.news = Some(shade::engine::news::News { version: "0.5.0".into(), note: "Fixes a security problem with photos".into(), urgent: true, hid: false }),
         "offline" => |m| { m.offline = true; let c = Rc::make_mut(&mut m.chats[4]); let mut last = c.thread[4].clone(); (last.id, last.mark, last.mood) = ("a".into(), "fail".into(), String::new()); last.body = Body::Text("I’ll bring the coffee".into());
@@ -42,6 +43,11 @@ fn main() {
         for k in 1..=10 { let k = k as f64 / 10.; t.move_cursor((from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k)); }
     };
     match scene {
+        s if s.starts_with("lesson") => {
+            if s != "lesson" { drag(&mut t, (720., 94.), (720., 400.)); t.release_cursor((720., 400.)); wait(&mut t, 600); }
+            if s == "lessonhold" || s == "lessonend" { t.move_cursor((360., 640.)); t.press_cursor((360., 640.)); wait(&mut t, 500); }
+            if s == "lessonend" { t.release_cursor((360., 640.)); wait(&mut t, 400); drag(&mut t, (720., 678.), (720., 300.)); t.release_cursor((720., 300.)); wait(&mut t, 700); }
+        }
         "half" => drag(&mut t, (888., 94.), (888., 491.)),
         "down" | "peek" => {
             drag(&mut t, (888., 94.), (888., 400.)); t.release_cursor((888., 400.)); wait(&mut t, 600);

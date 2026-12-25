@@ -207,7 +207,7 @@ impl Component for Small {
         let line_ = &menu.line;
         // Taking something back cannot be undone, so it takes a second click
         let mut sure = use_state(|| false);
-        let (edits, takes) = (model::can_edit(line_), line_.mine && matches!(line_.body, Body::Text(_) | Body::Photo | Body::Voice { .. }));
+        let (edits, takes) = (model::can_edit(line_), line_.mine && matches!(line_.body, Body::Text(_) | Body::Photo | Body::Gif(_) | Body::Voice { .. }));
         let tall = 64. + 44. * (3 + edits as i32 + takes as i32) as f32;
         let (x, y) = (menu.x.min(around.width - 308.).max(12.), menu.y.min(around.height - tall - 12.).max(12.));
         let act = |d: &'static str, text: &'static str, color: u32, act: Press| Hover { idle: Color::TRANSPARENT, over: 0xFF333333.into(), round: 14., act, margin: 0f32.into(), height: 44., inner:

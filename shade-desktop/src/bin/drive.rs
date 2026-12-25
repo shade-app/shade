@@ -26,6 +26,11 @@ impl Hands {
         self.t.send_event(PlatformEvent::Mouse { name: MouseEventName::MouseDown, cursor: (p.x as f64, p.y as f64).into(), button: Some(MouseButton::Right) });
         self.wait(350);
     }
+    fn drag(&mut self, from: (f64, f64), to: (f64, f64)) {
+        self.t.move_cursor(from); self.wait(30); self.t.press_cursor(from);
+        for k in 1..=10 { let k = k as f64 / 10.; self.t.move_cursor((from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k)); self.wait(10); }
+        self.t.release_cursor(to); self.wait(600);
+    }
     fn write(&mut self, s: &str) { self.t.write_text(s); self.wait(60); }
     fn enter(&mut self) { self.t.press_key(Key::Named(NamedKey::Enter)); self.wait(60); }
     fn shot(&mut self, name: &str) { self.wait(250); let p = self.out.join(format!("{name}.png")); self.t.render_to_file(p); }
@@ -64,6 +69,19 @@ fn main() {
     h.shot("save");
     let me_ = me.clone(); h.check("The engine has the name", move |_| me_.mine().name == "Mira");
     h.tap("Remind me later");
+    h.check("New people land in the practice chat", |h| h.says("Pull the shade down") && h.says("Skip"));
+    h.wait(400);
+    h.drag((720., 94.), (720., 120.));
+    h.check("A small tug is not enough", |h| h.says("Pull the shade down"));
+    h.drag((720., 94.), (720., 420.));
+    h.check("Pulling it moves on to holding", |h| h.says("Hold a message"));
+    h.t.move_cursor((360., 640.)); h.wait(30); h.t.press_cursor((360., 640.)); h.wait(500); h.t.release_cursor((360., 640.));
+    h.check("Holding a message moves on to lifting", |h| h.says("Lift the shade"));
+    h.wait(400);
+    h.drag((720., 678.), (720., 300.));
+    h.check("Lifting it ends the practice", |h| h.says("You’ve got it") && !h.says("Skip"));
+    let me_ = me.clone(); h.check("Nothing of it reaches the engine", move |_| me_.chats().is_empty());
+    h.tap("Start chatting");
     h.check("A new account is asked to add a friend", |h| h.says("Add your first friend"));
     h.shot("lonely");
 
@@ -90,6 +108,14 @@ fn main() {
     saga.send_photo(&room, &a[2], false);
     let e = me.clone(); h.check("Her photo arrives", move |_| last(&e).is_some_and(|l| l.body == Body::Photo));
     h.wait(700); h.shot("photo");
+    if let Some(gif) = a.get(3) {
+        saga.send_photo(&room, gif, false);
+        let e = me.clone(); h.check("Her GIF arrives in its own shape", move |_| last(&e).is_some_and(|l| l.body == Body::Gif(123)));
+        h.wait(900);
+        let mut seen = std::collections::HashSet::new();
+        for k in 0..6 { h.wait(180); h.shot("gif"); seen.insert(std::fs::read(h.out.join("gif.png")).unwrap()); if k == 2 { let _ = std::fs::copy(h.out.join("gif.png"), h.out.join("gif2.png")); } }
+        h.check("and moves", move |_| seen.len() >= 3);
+    }
     saga.send(&room, "Only once", "", true);
     let e = me.clone(); h.check("Her peek message arrives covered", move |h| last(&e).is_some_and(|l| l.flag == "peek") && h.says("Peek message"));
     h.shot("peek-covered");
@@ -199,7 +225,8 @@ fn main() {
     let e = me.clone(); h.check("and nothing is left", move |_| e.chats().is_empty() && e.secret().is_none());
     let secret = leo.secret().unwrap(); h.tap("Sign in"); h.write("npub1abc"); h.check("A public key is refused", |h| h.says("That one is public"));
     h.t.press_key(Key::Named(NamedKey::Escape)); h.click(886., 356.); h.tap("Sign in"); h.write(&secret); h.enter();
-    h.check("Leo signs in on this computer", |h| h.says("Chats"));
+    h.check("Leo signs in on this computer", |h| h.says("Pull the shade down"));
+    h.tap("Skip"); h.check("Skip leads to the chats", |h| h.says("Chats"));
     h.check("and the old conversation comes with", |h| h.says("Hi Leo") || h.says("Hey, it’s Leo"));
     h.shot("second");
     println!("{} ok, {} failed", h.good, h.bad);

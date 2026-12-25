@@ -25,6 +25,9 @@ body{margin:0}
 <sc-if value="{{out}}" hint-placeholder-val="{{true}}">
 <div class="in" style="width: 390px; height: var(--app-h, 844px)"><dc-import name="WelcomeLit" on-enter="{{enter}}" hint-size="390px,844px"></dc-import></div>
 </sc-if>
+<sc-if value="{{lesson}}" hint-placeholder-val="{{false}}">
+<div class="in" style="width: 390px; height: var(--app-h, 844px)"><dc-import name="ChatList" start="lesson" my-seed="{{seed}}" on-leave="{{learnt}}" hint-size="390px,844px"></dc-import></div>
+</sc-if>
 <sc-if value="{{inside}}" hint-placeholder-val="{{false}}">
 <div class="in" style="width: 390px; height: var(--app-h, 844px)"><dc-import name="ChatList" start="{{start}}" my-name="{{who}}" my-seed="{{seed}}" saved="{{saved}}" on-leave="{{leave}}" hint-size="390px,844px"></dc-import></div>
 </sc-if>
@@ -34,14 +37,16 @@ body{margin:0}
 class Component extends DCLogic {
   constructor(props) {
     super(props);
-    this.state = { inside: !!(window.shade && shade.signedIn), start: '', who: '', seed: 1, saved: false };
+    this.state = { inside: !!(window.shade && shade.signedIn), start: '', who: '', seed: 1, saved: false, lesson: false };
   }
   renderVals() {
     const s = this.state;
     return {
-      out: !s.inside, inside: s.inside, start: s.start, who: s.who, seed: s.seed, saved: s.saved,
+      out: !s.inside, inside: s.inside && !s.lesson, lesson: s.inside && s.lesson, start: s.start, who: s.who, seed: s.seed, saved: s.saved,
       // New accounts land on the empty list, returning people on their chats
-      enter: (p) => { if (window.shade) { shade.load(); this.setState({ inside: true, start: '' }); return; } this.setState(p.back ? { inside: true, start: '', who: 'Mira', seed: 1, saved: true } : { inside: true, start: 'new', who: p.name, seed: p.seed, saved: p.saved }); },
+      enter: (p) => { if (window.shade) { shade.load(); this.setState({ inside: true, start: '', seed: shade.me.face || 1, lesson: true }); return; } this.setState(p.back ? { inside: true, start: '', who: 'Mira', seed: 1, saved: true } : { inside: true, start: 'new', who: p.name, seed: p.seed, saved: p.saved }); },
+      // Everybody new to this phone first tries the shade in a made-up chat
+      learnt: () => this.setState({ lesson: false }),
       leave: () => this.setState({ inside: false })
     };
   }

@@ -24,6 +24,8 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -47,6 +49,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.credentials.CreatePasswordRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.exceptions.CreateCredentialCancellationException
@@ -145,7 +149,7 @@ class MainActivity : ComponentActivity() {
         recorder = Recorder(this, lifecycleScope, { v -> runOnUiThread { push(JSONObject().put("t", "level").put("v", v.toDouble())) } }, { runOnUiThread { push(JSONObject().put("t", "full")) } })
         player = Player(this, lifecycleScope) { id, on, at -> push(JSONObject().put("t", "voice").put("id", id).put("on", on).put("at", at.toDouble())) }
 
-        web = WebView(this).apply {
+        web = Page().apply {
             setBackgroundColor(Color.BLACK)
             overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = false
@@ -492,6 +496,24 @@ class MainActivity : ComponentActivity() {
     private fun read(pixels: ByteArray, w: Int, h: Int): String? = try {
         QRCodeReader().decode(BinaryBitmap(HybridBinarizer(PlanarYUVLuminanceSource(pixels, w, h, 0, 0, w, h, false))), mapOf(DecodeHintType.TRY_HARDER to true)).text
     } catch (_: Exception) { null }
+
+    /** The page, which also takes GIFs and pictures straight from the keyboard. */
+    private inner class Page : WebView(this) {
+        override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
+            val plain = super.onCreateInputConnection(info) ?: return null
+            EditorInfoCompat.setContentMimeTypes(info, arrayOf("image/gif", "image/png", "image/jpeg", "image/webp"))
+            return InputConnectionCompat.createWrapper(plain, info) { content, flags, _ ->
+                val room = Engine.looking
+                val asks = flags and InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION != 0
+                if (room == null || asks && runCatching { content.requestPermission() }.isFailure) return@createWrapper false
+                // Only the box for messages takes pictures, not a search or a name. Keyboards call from a thread of their own
+                runOnUiThread { evaluateJavascript("document.activeElement?.dataset.takes === 'pictures'") { yes ->
+                    if (yes == "true") Engine.sendPhoto(room, content.contentUri) { content.releasePermission() } else content.releasePermission()
+                } }
+                true
+            }
+        }
+    }
 
     private inner class Client : WebViewClient() {
         private val assets = WebViewAssetLoader.Builder()

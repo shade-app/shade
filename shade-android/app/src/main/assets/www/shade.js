@@ -66,7 +66,7 @@
         });
         return { name: r.id, title: shade.called(r.id), members: group ? r.members : undefined, pin: false, time: shade.time(r.at), day: shade.day(r.thread.length ? r.thread[0].at : r.at), unread: r.unread,
           stranger: r.ask ? 'ask' : '', ids, marks, moods, mine,
-          thread: r.thread.map((m) => [m.from === '' ? 1 : group ? m.from : 0, m.text || '', { re: at.get(m.re), photo: m.photo ? '/photo/' + m.id : '', voice: m.voice, peek: m.flag === 'peek', scratch: m.flag === 'scratch', edited: m.flag === 'edited', note: !!m.note }]), timer: r.timer || 0,
+          thread: r.thread.map((m) => [m.from === '' ? 1 : group ? m.from : 0, m.text || '', { re: at.get(m.re), photo: m.photo ? '/photo/' + m.id : '', gif: m.gif || 0, voice: m.voice, peek: m.flag === 'peek', scratch: m.flag === 'scratch', edited: m.flag === 'edited', note: !!m.note }]), timer: r.timer || 0,
           ...face(...shade.face(group ? { id: r.id.slice(1) } : shade.people.get(r.id) || { id: r.id })) };
       });
       // Stands in when there is no chat to show yet

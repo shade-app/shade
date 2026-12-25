@@ -77,6 +77,46 @@ impl Photos {
     }
 }
 
+/// Bigger ones take too long on a phone's connection.
+const GIF_LIMIT: usize = 10_000_000;
+
+/// A file made ready to send: what is in it, and what to say about it. Moving GIFs go as they are, the rest becomes a JPEG.
+pub fn ready(file: &Path) -> Res<(Vec<u8>, Value)> {
+    let mut head = [0; 4];
+    if std::io::Read::read_exact(&mut fs::File::open(file)?, &mut head).is_ok() && head == *b"GIF8" {
+        let small = fs::metadata(file)?.len() <= GIF_LIMIT as u64;
+        if !small { return Err(TOO_BIG.into()); }
+        if let Some((data, w, h)) = clean_gif(&fs::read(file)?) { return Ok((data, json!({"type": "image/gif", "dim": format!("{w}x{h}")}))); }
+    }
+    Ok((prepare(file)?, json!({})))
+}
+pub const TOO_BIG: &str = "That GIF is too big to send";
+
+/// Copies a moving GIF without anything that isn't part of the picture, such as comments. None if it stands still or is broken.
+pub fn clean_gif(b: &[u8]) -> Option<(Vec<u8>, u16, u16)> {
+    let at = |i: usize| b.get(i).map(|v| *v as usize);
+    let table = |flags: usize| if flags & 0x80 != 0 { 3 * (2 << (flags & 7)) } else { 0 };
+    // The end of a run of small blocks, each with its length in front
+    let past = |mut i: usize| -> Option<usize> { while at(i)? != 0 { i += at(i)? + 1; } Some(i + 1) };
+    let (w, h) = (at(6)? | at(7)? << 8, at(8)? | at(9)? << 8);
+    if !b.starts_with(b"GIF") || !(1..=4096).contains(&w) || !(1..=4096).contains(&h) { return None; }
+    let mut i = 13 + table(at(10)?);
+    let mut out = b.get(..i)?.to_vec();
+    let mut frames = 0;
+    while let Some(block) = at(i) && block != 0x3B {
+        let start = i;
+        if block == 0x2C { i = past(i + 11 + table(at(i + 9)?))?; frames += 1; out.extend(b.get(start..i)?); continue; }
+        if block != 0x21 { return None; }
+        let kind = at(i + 1)?;
+        i = past(i + 2)?;
+        // How long a frame stays, and how often to play it again
+        let loops = kind == 0xFF && matches!(b.get(start + 2..start + 14)?, b"\x0bNETSCAPE2.0" | b"\x0bANIMEXTS1.0");
+        if kind == 0xF9 || loops { out.extend(b.get(start..i)?); }
+    }
+    out.push(0x3B);
+    (frames > 1).then_some((out, w as u16, h as u16))
+}
+
 /// Shrinks the photo and drops hidden details such as where it was taken.
 pub fn prepare(file: &Path) -> Res<Vec<u8>> {
     let image = open(file)?;
@@ -128,6 +168,22 @@ fn bytes(text: &str) -> Res<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gifs_lose_only_what_is_hidden() {
+        use image::{AnimationDecoder, Delay, Frame, Rgba, RgbaImage, codecs::gif::{GifDecoder, GifEncoder, Repeat}};
+        let make = |n: u8| { let mut out = vec![]; { let mut e = GifEncoder::new(&mut out); e.set_repeat(Repeat::Infinite).unwrap();
+            for k in 0..n { e.encode_frame(Frame::from_parts(RgbaImage::from_pixel(12, 7, Rgba([k * 60, 90, 200, 255])), 0, 0, Delay::from_numer_denom_ms(70, 1))).unwrap(); } } out };
+        let plain = make(3);
+        let end = plain.len() - 1;
+        let note = [&[0x21, 0xFE, 6][..], b"secret", &[0]].concat();
+        let (got, w, h) = clean_gif(&[&plain[..end], &note, &[0x3B], b"trailing"].concat()).unwrap();
+        assert_eq!((w, h, got.windows(6).any(|x| x == b"secret")), (12, 7, false));
+        assert_eq!(got, plain);
+        assert_eq!(GifDecoder::new(Cursor::new(&got)).unwrap().into_frames().count(), 3);
+        assert!(clean_gif(&make(1)).is_none());
+        for cut in 0..plain.len() { let _ = clean_gif(&plain[..cut]); }
+        assert!(clean_gif(b"GIF89a").is_none() && clean_gif(b"").is_none());
+    }
     #[test]
     fn base64_goes_both_ways() {
         for n in 0..40 { let d: Vec<u8> = (0..n).map(|i| (i * 37 + 251) as u8).collect(); if n > 0 { assert_eq!(bytes(&base64(&d)).unwrap(), d); } }

@@ -24,6 +24,8 @@ pub struct Model {
     pub dress: bool, pub settings: Option<Tab>, pub locked: bool,
     /// Offline for long enough to say so
     pub offline: bool,
+    /// The practice chat: 0 pull the shade, 1 hold a message, 2 lift the shade, 3 all done, 4 over
+    pub lesson: Option<u8>,
     /// A version to update to
     pub news: Option<News>,
     /// The demo stands still at one moment, so its pictures can be compared
@@ -45,7 +47,7 @@ pub fn chat_face(c: &Chat) -> Face {
 }
 pub fn says(l: &Line) -> String {
     if l.flag == "peek" && !l.mine { return "Peek message".into(); }
-    match &l.body { Body::Text(t) => t.clone(), Body::Photo => "Photo".into(), Body::Voice { .. } => "Voice message".into(), Body::Note(t) => t.clone() }
+    match &l.body { Body::Text(t) => t.clone(), Body::Photo => "Photo".into(), Body::Gif(_) => "GIF".into(), Body::Voice { .. } => "Voice message".into(), Body::Note(t) => t.clone() }
 }
 impl Chat {
     pub fn crowd(&self) -> bool { self.members.len() > 1 }
@@ -60,7 +62,15 @@ impl Model {
             open: Some(chats[5].id.clone()), chats: chats.into_iter().map(Rc::new).collect(), clock: Some(clock), prefs: json!({"pinned": people::pinned()}), ..Self::empty(None) }
     }
     fn empty(engine: Option<Engine>) -> Self {
-        Self { engine, signed: false, chats: vec![], me: Mine::default(), net: Net { online: true, relays: vec![] }, prefs: json!({}), open: None, pop: Pop::None, menu: None, asks: false, reply: None, edit: None, seek: false, toast: None, trying: false, about: false, dress: false, settings: None, locked: false, news: None, offline: false, clock: None, turn: 0 }
+        Self { engine, signed: false, chats: vec![], me: Mine::default(), net: Net { online: true, relays: vec![] }, prefs: json!({}), open: None, pop: Pop::None, menu: None, asks: false, reply: None, edit: None, seek: false, toast: None, trying: false, about: false, dress: false, settings: None, locked: false, lesson: None, news: None, offline: false, clock: None, turn: 0 }
+    }
+    /// A made-up chat to try the shade in. Nothing here is saved or sent.
+    pub fn lesson(me: Mine) -> Self {
+        let id = "demo:4:5:Practice".to_string();
+        let said = [(false, "Surprise party for Noor on Saturday"), (true, "I’ll bring the cake"), (false, "Wait, isn’t Noor sitting next to you?"), (true, "Yes"), (false, "Quick, pull the shade!")];
+        let thread = said.iter().enumerate().map(|(n, (mine, text))| Line { id: format!("practice-{n}"), mine: *mine, from: if *mine { String::new() } else { id.clone() }, at: now(), mark: String::new(), flag: String::new(), re: String::new(), body: Body::Text((*text).into()), mood: String::new(), my_mood: String::new() }).collect();
+        let chat = Chat { id: id.clone(), title: "Practice".into(), asking: false, at: now(), unread: false, members: vec![Person { id: id.clone(), name: "Practice".into(), face: 0 }], thread, timer: 0 };
+        Self { signed: true, me, chats: vec![Rc::new(chat)], open: Some(id), lesson: Some(0), ..Self::empty(None) }
     }
     pub fn live(engine: Engine) -> Self { let mut m = Self::empty(Some(engine)); m.load(); m.locked = m.signed && m.on("Lock"); m }
     fn load(&mut self) {
@@ -405,4 +415,4 @@ pub fn sign_out(mut model: State_) {
     ask(model, |e| async move { e.sign_out().await }, move |()| { let mut m = model.write(); let engine = m.engine.take(); let turn = m.turn; *m = Model { turn, ..Model::empty(engine) }; });
 }
 /// After making an account or signing in.
-pub fn enter(mut model: State_) { crate::mac::ask_to_notify(); let mut m = model.write(); m.load(); let first = m.listed().next().map(|c| c.id.clone()); m.open = first; }
+pub fn enter(mut model: State_) { crate::mac::ask_to_notify(); let mut m = model.write(); m.load(); let first = m.listed().next().map(|c| c.id.clone()); m.open = first; m.lesson = Some(0); }

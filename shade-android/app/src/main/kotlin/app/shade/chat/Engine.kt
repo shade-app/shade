@@ -598,7 +598,7 @@ object Engine {
         if (expires in 1..now()) return
         val text = when (kind) {
             15 -> JSONObject().put("url", rumor.content()).put("key", tag("decryption-key") ?: return).put("nonce", tag("decryption-nonce") ?: return)
-                .put("hash", tag("x") ?: "").put("type", tag("file-type") ?: "")
+                .put("hash", tag("x") ?: "").put("type", tag("file-type") ?: "").put("dim", tag("dim")?.take(12) ?: "")
                 .put("secs", tag("duration")?.toDoubleOrNull()?.toInt()?.coerceIn(0, 36_000) ?: 0)
                 .put("wave", JSONArray(tag("waveform")?.split(" ")?.mapNotNull { it.toIntOrNull()?.coerceIn(0, 100) }?.take(200).orEmpty())).toString()
             7 -> rumor.content().let { if (it == "+" || it.isEmpty()) "❤️" else it }.take(16)
@@ -707,11 +707,19 @@ object Engine {
 
     fun scratched(id: String) = scope.launch { store.clearFlag(id); store.message(id)?.let { touch(it.room) } }
 
-    fun sendPhoto(room: String, uri: Uri, flag: String = "") = scope.launch(Dispatchers.IO) {
+    fun sendPhoto(room: String, uri: Uri, flag: String = "", opened: () -> Unit = {}) = scope.launch(Dispatchers.IO) {
         val r = store.room(room) ?: return@launch
         val id = "new-" + UUID.randomUUID()
-        try { photos.save(id, photos.prepare(uri)) } catch (e: Exception) { tell("toast") { put("text", "Couldn’t open that photo") }; return@launch }
-        store.add(Message(id, room, me, now(), 15, "", if (flag.isEmpty()) "{}" else JSONObject().put("flag", flag).toString(), "send", fades(room), flag), null)
+        val about = JSONObject()
+        try {
+            val gif = photos.gif(uri)
+            if (gif != null) about.put("type", "image/gif").put("dim", "${gif.width}x${gif.height}")
+            photos.save(id, gif?.data ?: photos.prepare(uri))
+        } catch (_: Photos.TooBig) { tell("toast") { put("text", "That GIF is too big to send") }; return@launch }
+        catch (e: Exception) { tell("toast") { put("text", "Couldn’t open that photo") }; return@launch }
+        finally { opened() }
+        if (flag.isNotEmpty()) about.put("flag", flag)
+        store.add(Message(id, room, me, now(), 15, "", about.toString(), "send", fades(room), flag), null)
         store.owe(id, r.members + me)
         store.set("friend:$room", "yes")
         touch(room)
@@ -796,7 +804,7 @@ object Engine {
                     Tag.custom("file-type", listOf(info.getString("type"))), Tag.custom("encryption-algorithm", listOf("aes-gcm")),
                     Tag.custom("decryption-key", listOf(info.getString("key"))), Tag.custom("decryption-nonce", listOf(info.getString("nonce"))),
                     Tag.custom("x", listOf(info.getString("hash")))
-                ) + (if (about.has("flag")) listOf(Tag.custom("shade", listOf(about.getString("flag")))) else emptyList()) + if (!about.has("secs")) emptyList() else listOf(
+                ) + (if (about.has("dim")) listOf(Tag.custom("dim", listOf(about.getString("dim")))) else emptyList()) + (if (about.has("flag")) listOf(Tag.custom("shade", listOf(about.getString("flag")))) else emptyList()) + if (!about.has("secs")) emptyList() else listOf(
                     Tag.custom("duration", listOf(about.getInt("secs").toString())),
                     Tag.custom("waveform", listOf(about.getJSONArray("wave").join(" ")))
                 ))
@@ -875,11 +883,20 @@ object Engine {
                 else if (photos.has(m.id)) {
                     val about = JSONObject(m.text)
                     if (about.optString("type").startsWith("audio/")) o.put("voice", JSONObject().put("secs", about.optInt("secs")).put("wave", about.optJSONArray("wave") ?: JSONArray()))
-                    else o.put("photo", true)
+                    else {
+                        o.put("photo", true)
+                        if (about.optString("type") == "image/gif") o.put("gif", tall(about.optString("dim")))
+                    }
                 }
                 else o.put("text", fileName(m.text)).also { if (!asking) get(m) }
                 o
             }))
+    }
+
+    /** How high a GIF stands in a chat, where everything is 220 wide. Photos are always square. */
+    private fun tall(dim: String): Int {
+        val (w, h) = dim.split("x").mapNotNull { it.toIntOrNull()?.takeIf { n -> n in 1..100_000 } }.takeIf { it.size == 2 } ?: return 220
+        return (220f * h / w).toInt().coerceIn(110, 330)
     }
 
     private fun words(m: Message): String {
@@ -888,7 +905,7 @@ object Engine {
         return if (!about.has("timer")) "" else if (about.optLong("timer") == 0L) "$who turned off disappearing messages" else "$who set new messages to disappear after ${span(about.optLong("timer"))}"
     }
 
-    fun fileName(about: String) = JSONObject(about).optString("type").let { if (it.startsWith("image/")) "Photo" else if (it.startsWith("audio/")) "Voice message" else "File" }
+    fun fileName(about: String) = JSONObject(about).optString("type").let { if (it == "image/gif") "GIF" else if (it.startsWith("image/")) "Photo" else if (it.startsWith("audio/")) "Voice message" else "File" }
 
     // Only friends' photos and voice messages are downloaded, because a download shows your address to the host
     private fun get(m: Message) {

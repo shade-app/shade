@@ -75,6 +75,21 @@ impl Shade {
         let (from, to) = (*self.edge.peek(), if down { *self.far.peek() } else { 0. });
         glide(self.slide, from, to, 420., move |v| self.edge.set(v), move || { self.moving.set(false); done(); });
     }
+    /// Rocks the handle to show which way it goes, until it is taken or `on` says no.
+    pub fn nudge(self, mut by: State<f32>, way: f32, on: impl Fn() -> bool + 'static) {
+        let (ticker, platform) = (RenderingTicker::get(), Platform::get().current_window());
+        spawn_in_window(async move {
+            platform.request_redraw();
+            let start = Instant::now();
+            while on() {
+                ticker.tick().await;
+                if by.try_peek().is_none() { return; }
+                by.set(way * (0.5 - 0.5 * (start.elapsed().as_secs_f32() / 1.5 * std::f32::consts::TAU).cos()));
+                platform.request_redraw();
+            }
+            if by.try_peek().is_some() { by.set(0.); }
+        });
+    }
     pub fn stop(mut self) { let n = *self.slide.peek() + 1; self.slide.set(n); }
     /// Straight to where it belongs, when another conversation opens.
     pub fn place(mut self, down: bool) {

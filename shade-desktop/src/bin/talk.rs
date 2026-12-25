@@ -9,7 +9,7 @@ fn port() -> u16 { std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwra
 fn chat(c: &Chat) -> Value {
     json!({"id": c.id, "title": c.title, "ask": c.asking, "unread": c.unread, "timer": c.timer, "people": c.members.iter().map(|p| json!([p.id, p.name, p.face])).collect::<Vec<_>>(),
         "thread": c.thread.iter().map(|l| json!({"id": l.id, "mine": l.mine, "from": l.from, "at": l.at, "mark": l.mark, "flag": l.flag, "re": l.re, "mood": l.mood,
-            "text": match &l.body { Body::Text(t) => t.clone(), Body::Photo => "<photo>".into(), Body::Voice { secs, .. } => format!("<voice {secs}>"), Body::Note(t) => format!("<note {t}>") }})).collect::<Vec<_>>()})
+            "text": match &l.body { Body::Text(t) => t.clone(), Body::Photo => "<photo>".into(), Body::Gif(tall) => format!("<gif {tall}>"), Body::Voice { secs, .. } => format!("<voice {secs}>"), Body::Note(t) => format!("<note {t}>") }})).collect::<Vec<_>>()})
 }
 
 fn main() {

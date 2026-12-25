@@ -1,5 +1,5 @@
 //! The open conversation.
-use crate::{design::*, engine::{Body, Chat, Engine, Hit, Line as Said}, mac::{Recorder, Sound}, model::{self, Menu, State_, chat_face, face_of, says}, shade::*, wall::paper, window::{Hover, bars, key, pen, settle, to_end}};
+use crate::{design::*, engine::{Body, Chat, Engine, Hit, Line as Said}, mac::{Recorder, Sound}, model::{self, Menu, State_, chat_face, face_of, says}, pop::{BRIGHT, wide}, shade::*, wall::paper, window::{Hover, bars, key, pen, settle, to_end}};
 use freya::{engine::prelude::{AlphaType, SkRect, Paint, PaintCap, PaintStyle, Path}, prelude::*};
 use freya_core::elements::image::ImageHandle;
 use freya_core::style::render_callback::{RenderCallback, RenderTarget};
@@ -71,6 +71,7 @@ impl Component for Room {
         });
 
         let m = model.read();
+        let lesson = m.lesson;
         let dark = m.shaded(&id);
         let crowd = chat.crowd();
         let (wall, look) = (m.wall(&id), m.look(&id));
@@ -140,7 +141,7 @@ impl Component for Room {
         } };
         let talking = tape.read().as_ref().map(|t| (t.recorder.secs() as u32, t.wave.iter().rev().take(60).rev().copied().collect::<Vec<u8>>()));
         rect().expanded().content(Content::Flex)
-            .on_global_file_hover(move |_| hover.set_if_modified(true)).on_global_file_hover_cancelled(move |_| hover.set_if_modified(false))
+            .on_global_file_hover(move |_| hover.set_if_modified(lesson.is_none())).on_global_file_hover_cancelled(move |_| hover.set_if_modified(false))
             .on_file_drop(move |e: Event<FileEventData>| { hover.set(false); model::send_photos(model, &drop_to, &e.file_paths); })
             .on_global_pointer_move(move |e: Event<PointerEventData>| {
                 let Some((y0, base, on)) = *drag.peek() else { return };
@@ -151,6 +152,7 @@ impl Component for Room {
                 shade.edge.set((base + dy).clamp(0., far));
             })
             .on_global_pointer_up(move |_| {
+                if model.peek().lesson == Some(1) && shade.clear.peek().is_some_and(|c| c.1 > 0.9) { model.write().lesson = Some(2); }
                 shade.release();
                 let Some((_, base, on)) = *drag.peek() else { return };
                 drag.set(None);
@@ -162,8 +164,9 @@ impl Component for Room {
             .maybe_child((!seek).then(|| rect().width(Size::fill()).height(Size::px(72.)).padding((0., 16., 0., 20.)).horizontal().cross_align(Alignment::Center).content(Content::Flex)
                 .child(rect().width(Size::flex(1.)).horizontal().cross_align(Alignment::Center).spacing(12.).child(picture(face, 44., 15.))
                     .child(rect().child(line(chat.title.clone(), 17., 600, 22., -0.02)).maybe_child(crowd.then(|| line(sub, 14., 400, 19., -0.01).color(hush)))))
-                .child(Tool { d: icons::SEARCH, size: 44., icon: 21., act: (move |_| model::seek(model)).into() })
-                .child(Tool { d: icons::DOTS, size: 44., icon: 22., act: (move |_| { let mut m = model.write(); m.about = !m.about; }).into() })))
+                .maybe_child(lesson.is_none().then(|| Tool { d: icons::SEARCH, size: 44., icon: 21., act: (move |_| model::seek(model)).into() }))
+                .maybe_child(lesson.is_none().then(|| Tool { d: icons::DOTS, size: 44., icon: 22., act: (move |_| { let mut m = model.write(); m.about = !m.about; }).into() }))
+                .maybe_child(lesson.is_some_and(|s| s < 3).then(|| rect().height(Size::px(44.)).padding((0., 12.)).center().on_press(move |_| model.write().lesson = Some(4)).child(txt("Skip", 16., 500, 20., -0.01).color(0xFFB3B3B3))))))
             .child(rect().width(Size::fill()).height(Size::flex(1.)).overflow(Overflow::Clip)
                 .on_sized(move |e: Event<SizedEventData>| {
                     let far = (e.area.height() - 28.).max(0.);
@@ -178,7 +181,7 @@ impl Component for Room {
                             .maybe_child((!blank).then(|| rect().width(Size::fill()).cross_align(Alignment::Center).child(txt(day, 13., 400, 18., 0.).color(hush)))).children(lines))))
                 .maybe_child(blank.then(|| rect().position(Position::new_absolute().top(0.).left(0.)).width(Size::percent(100.)).height(Size::px((*shade.far.read() - 172.).max(120.))).main_align(Alignment::End).cross_align(Alignment::Center).spacing(16.)
                     .child(picture(face, 96., 32.)).child(txt(if crowd { format!("{} is ready", chat.title) } else { format!("Say hello to {}", chat.title) }, 17., 400, 24., 0.).color(hush))))
-                .child(Cord { base, shade, act: (move |e: Event<PointerEventData>| { shade.stop(); drag.set(Some((e.global_location().y, *shade.edge.peek(), false))); }).into() }))
+                .child(Cord { base, shade, hint: match lesson { Some(0) => 10., Some(2) => -10., _ => 0. }, act: (move |e: Event<PointerEventData>| { shade.stop(); drag.set(Some((e.global_location().y, *shade.edge.peek(), false))); }).into() }))
             .maybe_child(strip.map(|(who, what)| rect().width(Size::fill()).padding((4., 20.)).cross_align(Alignment::Center).child(
                 rect().width(Size::fill()).max_width(Size::px(760.)).height(Size::px(52.)).padding((0., 4., 0., 18.)).corner_radius(20.).background(RAISED).horizontal().cross_align(Alignment::Center).spacing(8.).content(Content::Flex)
                     .child(rect().width(Size::flex(1.)).child(line(who, 14., 600, 19., 0.)).child(line(what.replace('\n', " "), 14., 400, 19., 0.).color(0xFFB3B3B3)))
@@ -191,7 +194,10 @@ impl Component for Room {
                     .child(rect().width(Size::flex(1.)).height(Size::px(28.)).horizontal().main_align(Alignment::End).cross_align(Alignment::Center).spacing(3.).overflow(Overflow::Clip)
                         .children(wave.iter().map(|v| rect().width(Size::px(3.)).height(Size::px(3. + *v as f32 * 0.24)).corner_radius(1.5).background(0xFFC4C4C4).into_element())))
                     .child(rect().width(Size::px(40.)).height(Size::px(40.)).corner_radius(20.).center().background(WHITE).on_press(talked).child(icon(icons::UP, 22., INK).stroke(1.8))))))
-            .maybe_child(talking.is_none().then(|| rect().width(Size::fill()).padding((4., 20., 20., 20.)).cross_align(Alignment::Center).child(
+            .maybe_child(lesson.map(coach_words).map(|(title, text)| rect().width(Size::fill()).height(Size::px(200.)).padding((20., 24., 28., 24.)).cross_align(Alignment::Center).content(Content::Flex)
+                .child(txt(title, 24., 600, 30., -0.03)).child(rect().height(Size::px(8.))).child(txt(text, 16., 400, 22., -0.01).color(0xFFA3A3A3)).child(rect().height(Size::flex(1.)))
+                .maybe_child((lesson == Some(3)).then(|| rect().width(Size::px(334.)).child(wide("Start chatting", BRIGHT, 52., 16., move |_| model.write().lesson = Some(4)))))))
+            .maybe_child((talking.is_none() && lesson.is_none()).then(|| rect().width(Size::fill()).padding((4., 20., 20., 20.)).cross_align(Alignment::Center).child(
                 rect().width(Size::fill()).max_width(Size::px(760.)).height(Size::px(52.)).padding(6.).corner_radius(26.).background(RAISED).horizontal().cross_align(Alignment::Center).spacing(6.).content(Content::Flex)
                     .font_size(16.).letter_spacing(-0.16)
                     .child(Tool { d: icons::PLUS, size: 40., icon: 24., act: pick.into() })
@@ -200,6 +206,16 @@ impl Component for Room {
                         .child(if ready || changing { icon(if changing { icons::TICK } else { icons::UP }, 22., if ready { INK } else { FAINT }).stroke(1.8) } else { icon(icons::MIC, 21., WHITE) })))))
             .maybe_child(hover().then(|| rect().position(Position::new_absolute().top(0.).left(0.)).layer(60).expanded().padding(12.).interactive(false).child(
                 rect().expanded().corner_radius(20.).background(Color::from_argb(240, 116, 48, 189)).center().child(txt(format!("Drop to send to {}", chat.title), 28., 600, 34., -0.035)))))
+    }
+}
+
+/// What the practice chat asks for next.
+fn coach_words(step: u8) -> (&'static str, &'static str) {
+    match step {
+        0 => ("Pull the shade down", "Drag the handle at the top of this chat"),
+        1 => ("Hold a message", "Let go and it’s covered again"),
+        2 => ("Lift the shade", "Drag the handle back up"),
+        _ => ("You’ve got it", "Press ⌘. to pull the shade in every chat at once"),
     }
 }
 
@@ -229,12 +245,20 @@ impl Component for Tool {
 
 /// The handle at the hem of the shade.
 #[derive(PartialEq)]
-struct Cord { base: u32, shade: Shade, act: EventHandler<Event<PointerEventData>> }
+struct Cord { base: u32, shade: Shade, /// Which way to go, in the practice chat
+    hint: f32, act: EventHandler<Event<PointerEventData>> }
 impl Component for Cord {
     fn render(&self) -> impl IntoElement {
         let mut over = use_state(|| false);
-        let hot = over() || *self.shade.moving.read();
-        rect().position(Position::new_absolute().top(*self.shade.edge.read()).left(0.)).layer(40).width(Size::percent(100.)).height(Size::px(28.)).cross_align(Alignment::Center).interactive(true)
+        let (sway, mut want, shade) = (use_state(|| 0f32), use_state(|| 0f32), self.shade);
+        use_side_effect_with_deps(&self.hint, move |way: &f32| {
+            let way = *way;
+            want.set(way);
+            if way != 0. { shade.nudge(sway, way, move || want.try_peek().as_deref() == Some(&way)); }
+        });
+        let moving = *self.shade.moving.read();
+        let hot = over() || moving || self.hint != 0.;
+        rect().position(Position::new_absolute().top(*self.shade.edge.read() + if moving { 0. } else { *sway.read() }).left(0.)).layer(40).width(Size::percent(100.)).height(Size::px(28.)).cross_align(Alignment::Center).interactive(true)
             .child(rect().width(Size::px(132.)).height(Size::px(28.)).center().cursor(CursorIcon::Grab).on_pointer_down(self.act.clone())
                 .on_pointer_enter(move |_| over.set(true)).on_pointer_leave(move |_| over.set(false))
                 .child(rect().width(Size::px(if hot { 52. } else { 36. })).height(Size::px(5.)).corner_radius(3.).background(if hot { WHITE } else { 0xFF6B6B6B }).shadow((0., 0., 0., 4., if self.base == ROOM { ROOM.into() } else { Color::TRANSPARENT }))))
@@ -338,9 +362,10 @@ impl Component for Line {
                 .child(rect().on_sized(move |e: Event<SizedEventData>| words.set_if_modified(e.area.width())).child(txt(t.clone(), 16. * z, 400, 22. * z, -0.01).color(ink))),
             Body::Note(_) => bubble,
             Body::Photo => bubble.child(rect().opacity(if shut { 0. } else { 1. }).child(match people_photo(&l.id) { Some(f) => Picture { face: f, size: 220. * z, round }.into_element(), None => Photo { size: 220. * z, model, id: l.id.clone(), round }.into_element() })),
+            Body::Gif(tall) => bubble.child(rect().opacity(if shut { 0. } else { 1. }).child(Moving { size: (220. * z, *tall as f32 * z), model, id: l.id.clone(), round, still: shut })),
             Body::Voice { secs, wave } => bubble.background(if mine { self.fill } else { RAISED }).padding((8., 14., 8., 8.)).child(rect().opacity(if shut { 0. } else { 1. }).child(Voice { model, id: l.id.clone(), secs: *secs, wave: wave.clone(), fill: if mine { self.fill } else { RAISED } })),
         };
-        let menu = { let l = l.clone(); move |x: f64, y: f64| if !shut || !covered { model.write().menu = Some(Menu { line: l.clone(), x: x as f32, y: y as f32 + 6. }); } };
+        let menu = { let l = l.clone(); move |x: f64, y: f64| if (!shut || !covered) && model.peek().lesson.is_none() { model.write().menu = Some(Menu { line: l.clone(), x: x as f32, y: y as f32 + 6. }); } };
         let press = { let l = l.clone(); move |_: Event<PointerEventData>| {
             if !covered { return; }
             shade.press(n);
@@ -358,7 +383,8 @@ impl Component for Line {
             _ => (l.flag == "edited").then(|| rect().padding((0., 6.)).child(txt("Edited", 13. * z, 400, 18. * z, 0.).color(self.hush))),
         };
         let answer = l.clone();
-        let tools = rect().horizontal().spacing(2.).opacity(if over() && !covered { 1. } else { 0. }).interactive(over() && !covered)
+        let handy = over() && !covered && model.peek().lesson.is_none();
+        let tools = rect().horizontal().spacing(2.).opacity(if handy { 1. } else { 0. }).interactive(handy)
             .child(Tool { d: icons::SMILE, size: 36., icon: 19., act: (move |e: Event<PressEventData>| { let p = at_mouse(&e); smile(p.0, p.1); }).into() })
             .child(Tool { d: icons::REPLY, size: 36., icon: 19., act: (move |_| { let mut m = model.write(); m.edit = None; m.reply = Some(answer.clone()); }).into() });
         let said = rect().max_width(Size::percent(62.)).spacing(4.).cross_align(if mine { Alignment::End } else { Alignment::Start })
@@ -403,6 +429,63 @@ impl Component for Photo {
         rect().width(Size::px(self.size)).height(Size::px(self.size)).corner_radius(self.round).overflow(Overflow::Clip).background(0xFF2E2E2E)
             .on_sized(move |e: Event<SizedEventData>| near.set_if_modified(e.area.max_y() > -600. && e.area.min_y() < tall.peek().height + 600.))
             .maybe_child(ready.read().clone().map(|i| image(i).width(Size::fill()).height(Size::fill())))
+    }
+}
+/// A GIF. Only the frame that shows is in memory, and it stands still when nobody can see it.
+#[derive(PartialEq)]
+struct Moving { size: (f32, f32), model: State_, id: String, round: CornerRadius, still: bool }
+impl Component for Moving {
+    fn render(&self) -> impl IntoElement {
+        let (model, id, (w, h)) = (self.model, self.id.clone(), self.size);
+        let mut near = use_state(|| false);
+        let mut frame = use_state(|| None::<ImageHandle>);
+        let mut run = use_state(|| 0u32);
+        let front = Platform::get().current_window().is_app_focused;
+        let mut hold = use_state(|| self.still);
+        hold.set_if_modified(self.still);
+        let shape = (440, (440. * h / w) as u32);
+        use_side_effect_with_deps(&near(), move |near: &bool| {
+            let mine = *run.peek() + 1;
+            run.set(mine);
+            if !*near { return frame.set(None); }
+            let Some(e) = model.peek().engine.clone() else { return };
+            let (to, mut from) = tokio::sync::mpsc::channel(1);
+            let id = id.clone();
+            std::thread::spawn(move || play(&e, &id, shape, to));
+            spawn(async move {
+                while let Some((dots, ms)) = from.recv().await {
+                    if *run.peek() != mine { return; }
+                    if let Some(i) = ImageHandle::from_rgba(shape.0, shape.1, Vec::into(dots), AlphaType::Premul) { frame.set(Some(i)); }
+                    timer(Duration::from_millis(ms)).await;
+                    while *run.peek() == mine && (*hold.peek() || !*front.peek()) { timer(Duration::from_millis(200)).await; }
+                }
+            });
+        });
+        let tall = Platform::get().current_window().root_size;
+        rect().width(Size::px(w)).height(Size::px(h)).corner_radius(self.round).overflow(Overflow::Clip).background(0xFF2E2E2E)
+            .on_sized(move |e: Event<SizedEventData>| near.set_if_modified(e.area.max_y() > -200. && e.area.min_y() < tall.peek().height + 200.))
+            .maybe_child(frame.read().clone().map(|i| image(i).width(Size::fill()).height(Size::fill())))
+    }
+}
+/// Unpacks one frame after another for as long as somebody takes them, over and over.
+fn play(e: &Engine, id: &str, (w, h): (u32, u32), to: tokio::sync::mpsc::Sender<(Vec<u8>, u64)>) {
+    use image::{AnimationDecoder, codecs::gif::GifDecoder, imageops::FilterType};
+    let Some(data) = e.photos.load(id) else { return };
+    loop {
+        let Ok(gif) = GifDecoder::new(std::io::Cursor::new(&data[..])) else { return };
+        if image::ImageDecoder::dimensions(&gif).0.max(image::ImageDecoder::dimensions(&gif).1) > 4096 { return; }
+        let mut any = false;
+        for f in gif.into_frames() {
+            let Ok(f) = f else { break };
+            let (n, d) = f.delay().numer_denom_ms();
+            // Browsers slow down frames that claim to take no time, and people make GIFs with that in mind
+            let ms = match n / d.max(1) { 0..=10 => 100, ms => ms as u64 };
+            let mut dots = image::DynamicImage::from(f.into_buffer()).resize_to_fill(w, h, FilterType::Triangle).into_rgba8().into_raw();
+            for p in dots.chunks_exact_mut(4) { let a = p[3] as u16; if a < 255 { for c in &mut p[..3] { *c = (*c as u16 * a / 255) as u8; } } }
+            any = true;
+            if to.blocking_send((dots, ms)).is_err() { return; }
+        }
+        if !any { return; }
     }
 }
 /// The middle square, just large enough for a sharp picture on any screen.

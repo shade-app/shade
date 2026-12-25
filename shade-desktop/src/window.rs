@@ -23,7 +23,23 @@ fn shell(make: impl FnOnce() -> Model, updates: Option<Rc<RefCell<Option<Unbound
         model::ask(model, |e| async move { e.start().await }, |()| {});
     });
     let page = rect().expanded().background(NIGHT).color(WHITE).font_family("Onest").text_height(TextHeightBehavior::All);
-    if model.read().locked { page.child(Locked { model }) } else if model.read().signed { page.child(Main { model }) } else { page.child(Welcome { model }) }
+    if model.read().locked { page.child(Locked { model }) } else if model.read().signed && model.read().lesson.is_some() { page.child(Lesson { model }) } else if model.read().signed { page.child(Main { model }) } else { page.child(Welcome { model }) }
+}
+
+/// Everybody new to this Mac first tries the shade in a made-up chat, in the same room as the real ones.
+#[derive(PartialEq)]
+struct Lesson { model: State_ }
+impl Component for Lesson {
+    fn render(&self) -> impl IntoElement {
+        let mut model = self.model;
+        let mut practice = use_state(|| Model::lesson(model.peek().me.clone()));
+        let shade = use_shade();
+        let over = practice.read().lesson == Some(4);
+        use_side_effect_with_deps(&over, move |over: &bool| if *over { model.write().lesson = None; });
+        rect().expanded().padding(8.).on_global_key_down(move |e: Event<KeyboardEventData>| if e.key == Key::Named(NamedKey::Escape) { practice.write().lesson = Some(4); }).child(
+            rect().expanded().background(ROOM).corner_radius(28.).overflow(Overflow::Clip).maybe_child(practice.read().current().map(|chat| Room { model: practice, shade, chat }))
+                .maybe_child(model.read().toast.clone().map(|toast| pop::Note { model, toast, up: 220. })))
+    }
 }
 
 #[derive(PartialEq)]
@@ -82,7 +98,11 @@ fn cover_all(mut model: State_, shade: Shade) {
 /// Moves the open conversation's shade, then remembers where it ended up.
 pub fn settle(mut model: State_, shade: Shade, down: bool) {
     let Some(id) = model.peek().open.clone() else { return };
-    shade.settle(down, move || model.write().set_flag("shaded", &id, down));
+    shade.settle(down, move || {
+        let mut m = model.write();
+        m.set_flag("shaded", &id, down);
+        if let Some(step @ 0..=2) = m.lesson { m.lesson = Some(if down { step.max(1) } else if step > 0 { 3 } else { 0 }); }
+    });
 }
 
 /* ---------- Left ---------- */

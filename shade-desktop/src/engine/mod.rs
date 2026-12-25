@@ -53,7 +53,8 @@ pub struct Person { pub id: String, pub name: String, pub face: u32 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Mine { pub id: String, pub npub: String, pub name: String, pub face: u32, pub saved: bool }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Body { Text(String), Photo, Voice { secs: u32, wave: Vec<u8> }, /// Something about the chat itself, in words
+pub enum Body { Text(String), Photo, /// How high it stands when it is 220 wide
+    Gif(u32), Voice { secs: u32, wave: Vec<u8> }, /// Something about the chat itself, in words
     Note(String) }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line { pub id: String, pub mine: bool, pub from: String, pub at: i64, pub mark: String, pub flag: String, pub re: String, pub body: Body, pub mood: String, pub my_mood: String }
@@ -534,7 +535,7 @@ impl Engine {
         let text = match kind {
             15 => {
                 let (Some(key), Some(nonce)) = (tag("decryption-key"), tag("decryption-nonce")) else { return };
-                json!({"url": rumor.content, "key": key, "nonce": nonce, "hash": tag("x").unwrap_or(""), "type": tag("file-type").unwrap_or(""),
+                json!({"url": rumor.content, "key": key, "nonce": nonce, "hash": tag("x").unwrap_or(""), "type": tag("file-type").unwrap_or(""), "dim": tag("dim").map(|d| d.chars().take(12).collect::<String>()).unwrap_or_default(),
                     "secs": tag("duration").and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.).clamp(0., 36_000.) as u32,
                     "wave": tag("waveform").map(|w| w.split(' ').filter_map(|n| n.parse::<i64>().ok()).map(|n| n.clamp(0, 100)).take(200).collect::<Vec<_>>()).unwrap_or_default()}).to_string()
             }
@@ -641,10 +642,11 @@ impl Engine {
         let (Some(r), file) = (self.store.room(room), file.to_owned()) else { return };
         self.go(|e| async move {
             let id = format!("new-{}", hex::encode(random::<16>()));
-            let ready = { let (e, id) = (e.clone(), id.clone()); tokio::task::spawn_blocking(move || e.photos.save(&id, &photos::prepare(&file)?)).await };
-            if !matches!(ready, Ok(Ok(()))) { return e.toast("Couldn’t open that photo"); }
+            let ready = { let (e, id) = (e.clone(), id.clone()); tokio::task::spawn_blocking(move || { let (data, about) = photos::ready(&file)?; e.photos.save(&id, &data)?; vault::Res::Ok(about) }).await };
+            let mut about = match ready { Ok(Ok(about)) => about, Ok(Err(p)) if p.to_string() == photos::TOO_BIG => return e.toast(photos::TOO_BIG), _ => return e.toast("Couldn’t open that photo") };
             let flag = if scratch { "scratch" } else { "" };
-            let text = if scratch { json!({"flag": flag}) } else { json!({}) }.to_string();
+            if scratch { about["flag"] = flag.into(); }
+            let text = about.to_string();
             e.owed(&r, &Message { id: id.clone(), room: r.id.clone(), author: e.me(), at: now(), kind: 15, text, mark: "send".into(), expires: e.fades(&r.id), flag: flag.into(), ..Default::default() }, None);
             e.push(id).await;
         });
@@ -743,6 +745,7 @@ impl Engine {
             let of = |k: &str| info[k].as_str().unwrap_or("").to_string();
             let mut extra = vec![Tag::custom("file-type", [of("type")]), Tag::custom("encryption-algorithm", ["aes-gcm"]), Tag::custom("decryption-key", [of("key")]), Tag::custom("decryption-nonce", [of("nonce")]), Tag::custom("x", [of("hash")])];
             if let Some(flag) = about.get("flag").and_then(Value::as_str) { extra.push(Tag::custom("shade", [flag])); }
+            if let Some(dim) = about.get("dim").and_then(Value::as_str) { extra.push(Tag::custom("dim", [dim])); }
             if about.get("secs").is_some() {
                 extra.push(Tag::custom("duration", [about["secs"].to_string()]));
                 extra.push(Tag::custom("waveform", [about["wave"].as_array().map(|w| w.iter().map(Value::to_string).collect::<Vec<_>>().join(" ")).unwrap_or_default()]));
@@ -822,7 +825,7 @@ impl Engine {
                 let mood = if my.is_empty() { all.last().map(|x| x.text.clone()).unwrap_or_default() } else { my.clone() };
                 let body = if m.kind == 17 { Body::Note(self.words(&m)) } else if m.kind != 15 { Body::Text(m.text.clone()) } else if self.photos.has(&m.id) {
                     let v: Value = serde_json::from_str(&m.text).unwrap_or_default();
-                    if v["type"].as_str().is_some_and(|t| t.starts_with("audio/")) { Body::Voice { secs: v["secs"].as_u64().unwrap_or(0) as u32, wave: v["wave"].as_array().map(|w| w.iter().map(|n| n.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default() } } else { Body::Photo }
+                    if v["type"].as_str().is_some_and(|t| t.starts_with("audio/")) { Body::Voice { secs: v["secs"].as_u64().unwrap_or(0) as u32, wave: v["wave"].as_array().map(|w| w.iter().map(|n| n.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default() } } else if v["type"] == "image/gif" && m.flag != "scratch" { Body::Gif(tall(v["dim"].as_str().unwrap_or(""))) } else { Body::Photo }
                 } else { if !asking { self.get(&m); } Body::Text(file_name(&m.text).into()) };
                 Line { mine: m.author == me, id: m.id, from: m.author, at: m.at, mark: m.mark, flag: m.flag, re: m.re, body, mood, my_mood: my }
             }).collect(),
@@ -895,9 +898,13 @@ fn relays_in(event: &Event) -> Vec<String> {
 }
 fn npub(id: &str) -> String { PublicKey::parse(id).ok().and_then(|p| p.to_bech32().ok()).unwrap_or_else(|| id.into()) }
 fn short(id: &str) -> String { let n = npub(id); if n.len() > 16 && n.is_ascii() { format!("{}…{}", &n[..9], &n[n.len() - 4..]) } else { n } }
+/// How high a GIF stands in a chat, where everything is 220 wide. Photos are always square.
+fn tall(dim: &str) -> u32 {
+    match dim.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))) { Some((w @ 1..=100_000, h @ 1..=100_000)) => (220 * h / w).clamp(110, 330), _ => 220 }
+}
 pub fn file_name(about: &str) -> &'static str {
     let v: Value = serde_json::from_str(about).unwrap_or_default();
-    match v["type"].as_str().unwrap_or("image/") { t if t.starts_with("image/") => "Photo", t if t.starts_with("audio/") => "Voice message", _ => "File" }
+    match v["type"].as_str().unwrap_or("image/") { "image/gif" => "GIF", t if t.starts_with("image/") => "Photo", t if t.starts_with("audio/") => "Voice message", _ => "File" }
 }
 /// Drops control and direction-flipping characters, so a name cannot disguise itself.
 pub fn clean(name: &str) -> String {
