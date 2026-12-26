@@ -3,6 +3,7 @@
 //! Copyright (C) 2026 Shade contributors. A Rust version of the engine in Shade for Android, which is
 //! based in part on Coop, Copyright (C) 2026 Ren Amamiya & other Coop contributors
 //! (https://git.reya.info/reya/coop-mobile). GPL-3.0-or-later.
+pub mod calls;
 pub mod news;
 pub mod photos;
 pub mod store;
@@ -37,14 +38,15 @@ fn trim(url: &RelayUrl) -> String { url.to_string().trim_end_matches('/').into()
 
 /// Where to keep things and whom to talk to.
 pub struct Setup { pub folder: PathBuf, pub vault: Vault, pub lookup: Vec<String>, pub inbox: Vec<String>, pub hosts: Vec<String>, /// Who may tell about new versions
-    pub news: String, pub test: bool }
+    pub news: String, /// Where calls get their login. Empty turns calls off
+    pub calls: String, pub test: bool }
 
 impl Setup {
     /// The real thing: this Mac's Application Support folder, its Keychain, and public relays.
     pub fn real() -> Res<Self> {
         let folder = PathBuf::from(std::env::var_os("HOME").ok_or("No home folder")?).join("Library/Application Support/Shade");
         let fresh = !folder.join("shade.db").exists();
-        Ok(Self { folder, vault: Vault::from_keychain(fresh)?, lookup: strings(&LOOKUP), inbox: strings(&INBOX), hosts: strings(&PHOTO_HOSTS), news: news::KEY.into(), test: false })
+        Ok(Self { folder, vault: Vault::from_keychain(fresh)?, lookup: strings(&LOOKUP), inbox: strings(&INBOX), hosts: strings(&PHOTO_HOSTS), news: news::KEY.into(), calls: calls::LOGIN.into(), test: false })
     }
 }
 
@@ -69,7 +71,7 @@ pub struct Net { pub online: bool, pub relays: Vec<(String, bool)> }
 
 /// What the screen hears about.
 #[derive(Clone, Debug)]
-pub enum Update { Chat(Box<Chat>), Me(Mine), Person(Person), Net(Net), News(Option<news::News>), Toast(String), Alert { room: String, title: String, text: String } }
+pub enum Update { Chat(Box<Chat>), Me(Mine), Person(Person), Net(Net), News(Option<news::News>), Call(Option<calls::Call>), Toast(String), Alert { room: String, title: String, text: String } }
 
 /// One account on this computer. Cheap to clone.
 #[derive(Clone)]
@@ -101,6 +103,7 @@ pub struct Inner {
     uploads: Mutex<HashMap<String, u32>>,
     /// When to look for a new version again
     news_due: AtomicI64,
+    calls: calls::Calls,
 }
 
 #[derive(Default)]
@@ -127,7 +130,7 @@ impl Engine {
         let live = Live { me: store.get("me").unwrap_or_default(), ..Default::default() };
         let engine = Self(Arc::new(Inner {
             store, photos, setup, run, out, changed, online: false.into(), live: live.into(), looking: None.into(), checking: Default::default(), turn: Default::default(), sending: Default::default(),
-            inboxes: Default::default(), asked: Default::default(), fetching: Default::default(), deep: Default::default(), heard: Default::default(), last_net: Default::default(), uploads: Default::default(), news_due: Default::default(),
+            inboxes: Default::default(), asked: Default::default(), fetching: Default::default(), deep: Default::default(), heard: Default::default(), last_net: Default::default(), uploads: Default::default(), news_due: Default::default(), calls: Default::default(),
         }));
         engine.go(|e| e.push_chats(changes));
         Ok((engine, updates))
@@ -189,6 +192,7 @@ impl Engine {
         self.news_due.store(0, SeqCst);
     }
     async fn stop_work(&self) {
+        self.drop_call().await;
         let (work, client) = { let mut l = hold(&self.live); l.keys = None; (std::mem::take(&mut l.work), l.client.take()) };
         for w in &work { w.abort(); }
         for w in work { let _ = w.await; }
@@ -355,6 +359,11 @@ impl Engine {
             if let Some(last) = e.store.get(&format!("synced:{url}")).and_then(|s| s.parse::<i64>().ok()) { filter = filter.since(Timestamp::from_secs((last - 3 * DAY).max(0) as u64)); }
             let id = SubscriptionId::new(format!("inbox-{}", &sha256(url.as_bytes())[..8]));
             if let Err(p) = c.subscribe(ReqTarget::single(url.as_str(), [filter])).with_id(id).await { e.log(format!("Subscribe {url}: {p}")) }
+            if e.setup.calls.is_empty() { return; }
+            // Calls are only worth hearing about as they happen. On its own, so a relay that doesn't know them still sends messages
+            let filter = Filter::new().kind(Kind::from(calls::ENVELOPE)).pubkey(me).since(Timestamp::from_secs((now() - 60).max(0) as u64));
+            let id = SubscriptionId::new(format!("calls-{}", &sha256(url.as_bytes())[..8]));
+            if let Err(p) = c.subscribe(ReqTarget::single(url.as_str(), [filter])).with_id(id).await { e.log(format!("Subscribe calls {url}: {p}")) }
         }); }
     }
 
@@ -459,10 +468,23 @@ impl Engine {
     /* ---------- Receiving ---------- */
 
     async fn listen(self, mut notes: std::pin::Pin<Box<dyn futures::Stream<Item = ClientNotification> + Send>>, mail: mpsc::UnboundedSender<Mail>) {
-        while let Some(note) = notes.next().await {
+        // Calls don't wait behind a long list of old messages
+        let (signals, mut calls) = mpsc::channel::<Event>(64);
+        let e = self.clone();
+        let hearing = async move {
+            let mut opened = std::collections::VecDeque::new();
+            while let Some(event) = calls.recv().await {
+                if opened.contains(&event.id) { continue; }
+                opened.push_back(event.id);
+                if opened.len() > 500 { opened.pop_front(); }
+                e.hear(event).await;
+            }
+        };
+        let sorting = async move { while let Some(note) = notes.next().await {
             let ClientNotification::Message { relay_url, message } = note else { if matches!(note, ClientNotification::Shutdown) { break } else { continue } };
             match *message {
                 RelayMessage::Event { event, .. } if event.kind == Kind::GiftWrap => { let _ = mail.send(Mail::Envelope(Box::new(event.into_owned()))); }
+                RelayMessage::Event { event, .. } if event.kind == Kind::from(calls::ENVELOPE) => { let _ = signals.try_send(event.into_owned()); }
                 RelayMessage::EndOfStoredEvents(id) if id.as_str().starts_with("inbox-") => {
                     let url = trim(&relay_url);
                     hold(&self.heard).insert(url.clone(), (0, 0));
@@ -470,7 +492,8 @@ impl Engine {
                 }
                 _ => {}
             }
-        }
+        } };
+        tokio::join!(sorting, hearing);
     }
     async fn unwrap_all(self, mut letters: mpsc::UnboundedReceiver<Mail>) {
         while let Some(mail) = letters.recv().await {
@@ -521,6 +544,11 @@ impl Engine {
             let Some(target) = tag("e") else { return };
             if self.store.has(&format!("taken:{target}:{author}")) || tag("expiration").and_then(|e| e.parse::<i64>().ok()).is_some_and(|e| e <= now()) { return; }
             self.changed(target, &author, at, &rumor.content.chars().take(20_000).collect::<String>());
+            return;
+        }
+        if kind == 14 && tag("shade") == Some("call") {
+            // Somebody called while this computer was off
+            if let Some(call) = tag("call-id").filter(|c| (8..=64).contains(&c.len())) && author != me && others.len() == 1 && self.store.room(&room).is_some() && !self.is_request(&room) && self.settings()["blocked"][&room] != true { self.call_note(&author, call, "missed", 0); }
             return;
         }
         if kind == 14 && tag("shade") == Some("timer") {
@@ -818,7 +846,7 @@ impl Engine {
         for x in self.store.reactions(&r.id) { moods.entry(x.re.clone()).or_default().push(x); }
         Chat {
             id: r.id.clone(), title: self.name(&r.id), members: r.members.iter().map(|m| self.person(m)).collect(), asking,
-            at: thread.last().map_or(r.created, |m| m.at), unread: thread.iter().any(|m| m.kind != 17 && m.author != me && m.at > r.read_at), timer: self.timer(&r.id),
+            at: thread.last().map_or(r.created, |m| m.at), unread: thread.iter().any(|m| (m.kind != 17 || m.text.contains("\"missed\"")) && m.author != me && m.at > r.read_at), timer: self.timer(&r.id),
             thread: thread.into_iter().map(|m| {
                 let all = moods.get(&m.id).map_or(&[][..], |v| v);
                 let my = all.iter().rev().find(|x| x.author == me).map(|x| x.text.clone()).unwrap_or_default();
@@ -834,6 +862,7 @@ impl Engine {
     fn words(&self, m: &Message) -> String {
         let who = if m.author == self.me() { "You".into() } else { self.person(&m.author).name };
         let about: Value = serde_json::from_str(&m.text).unwrap_or_default();
+        if let Some(words) = calls::call_words(&about, &self.name(&m.room)) { return words; }
         match about["timer"].as_i64() {
             Some(0) => format!("{who} turned off disappearing messages"),
             Some(s) => format!("{who} set new messages to disappear after {}", span(s)),

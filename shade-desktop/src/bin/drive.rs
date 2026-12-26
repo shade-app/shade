@@ -8,7 +8,7 @@ use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::{Dur
 fn port() -> u16 { std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7777) }
 fn setup(folder: PathBuf) -> Setup {
     let local = |s: &str| vec![s.to_string()];
-    Setup { folder, vault: Vault::with_key([9; 32]), lookup: local(&format!("ws://127.0.0.1:{}", port())), inbox: local(&format!("ws://127.0.0.1:{}", port())), hosts: local(&format!("http://127.0.0.1:{}", port() + 1)), news: std::env::var("NEWS").unwrap_or_default(), test: true }
+    Setup { folder, vault: Vault::with_key([9; 32]), lookup: local(&format!("ws://127.0.0.1:{}", port())), inbox: local(&format!("ws://127.0.0.1:{}", port())), hosts: local(&format!("http://127.0.0.1:{}", port() + 1)), news: std::env::var("NEWS").unwrap_or_default(), calls: std::env::var("CALLS").unwrap_or_default(), test: true }
 }
 fn me_name(e: &Engine) -> String { e.mine().name }
 struct Hands { t: TestingRunner, out: PathBuf, good: u32, bad: u32 }
@@ -52,7 +52,7 @@ fn main() {
     let (me, updates) = Engine::open(setup(a[0].join("me")), run.handle().clone()).unwrap();
     let (saga, _keep) = Engine::open(setup(a[0].join("saga")), run.handle().clone()).unwrap();
     let (leo, _keep2) = Engine::open(setup(a[0].join("leo")), run.handle().clone()).unwrap();
-    run.block_on(async { saga.create("Saga", 7).await.unwrap(); leo.create("Leo", 41).await.unwrap(); });
+    run.block_on(async { saga.create("Saga", 7).await.unwrap(); leo.create("Leo", 41).await.unwrap(); if std::env::var("CALLS").is_ok() { me.create("Mira", 3).await.unwrap(); me.befriend(&saga.me()).unwrap(); saga.befriend(&me.me()).unwrap(); } });
     let last = |e: &Engine| e.chats().first().and_then(|c: &Chat| c.thread.last().cloned());
 
     let (shown, updates) = (me.clone(), Rc::new(RefCell::new(Some(updates))));
@@ -60,6 +60,7 @@ fn main() {
     for font in shade::FONTS { t.set_fonts(HashMap::from([("Onest", font)])); }
     t.set_default_fonts(&["Onest".into()]);
     let mut h = Hands { t, out: a[1].clone(), good: 0, bad: 0 };
+    if std::env::var("CALLS").is_ok() { return calls(h, &run, me, saga, leo); }
     h.wait(200);
     h.check("Opens on the welcome screen", |h| h.says("Talk in the shade"));
     h.tap("Create account");
@@ -238,4 +239,87 @@ fn find(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
     let mut all = vec![std::path::PathBuf::from(folder)];
     while let Some(d) = all.pop() { for f in std::fs::read_dir(d).into_iter().flatten().flatten() { if f.file_name() == name { return f.path(); } else if f.path().is_dir() { all.push(f.path()); } } }
     panic!("no file {name}")
+}
+
+/// Real calls between two people on this computer, through the call relay. Nobody's microphone is used: each side sends a tone.
+fn calls(mut h: Hands, run: &tokio::runtime::Runtime, me: Engine, saga: Engine, leo: Engine) {
+    use shade::engine::calls::Stage;
+    let (mira, her) = (me.me(), saga.me());
+    let on = |e: &Engine| e.call_now().map(|c| c.stage);
+    h.t.press_key(Key::Named(NamedKey::Escape)); h.wait(2500);
+    saga.send(&mira, "Are you there?", "", false);
+    h.check("Her message is in the list", |h| h.says("Saga"));
+    h.tap("Saga"); h.wait(300);
+    h.check("Her chat is open", |h| h.says("Message Saga") || h.says("Are you there?"));
+
+    saga.call(&mira);
+    h.check("A friend's call rings", |h| h.says("Calling you") && h.says("Answer"));
+    h.wait(700); h.shot("call-ring");
+    h.tap("Answer");
+    let (a, b) = (me.clone(), saga.clone()); h.check("Both sides are connected", move |h| on(&a) == Some(Stage::On) && on(&b) == Some(Stage::On) && h.says("0:0"));
+    let b = saga.clone(); h.check("She hears my side", move |_| b.loud() > 0.05);
+    let a = me.clone(); h.check("I hear hers", move |_| a.loud() > 0.05);
+    h.wait(500); h.shot("call-talk");
+    let muted = |e: &Engine| e.call_now().is_some_and(|c| c.muted);
+    h.click(850., 846.);
+    let (a, b) = (me.clone(), saga.clone()); h.check("Mute stops my sound", move |_| muted(&a) && b.loud() < 0.01);
+    h.click(850., 846.);
+    let (a, b) = (me.clone(), saga.clone()); h.check("And lets it through again", move |_| !muted(&a) && b.loud() > 0.05);
+    h.drag((892., 60.), (892., 560.));
+    let a = me.clone(); h.check("Pulling the shade mutes", move |_| muted(&a));
+    h.shot("call-down");
+    h.drag((892., 700.), (892., 200.));
+    let a = me.clone(); h.check("Lifting it unmutes", move |_| !muted(&a));
+    h.t.press_key(Key::Named(NamedKey::Escape)); h.wait(400);
+    h.check("Escape goes back to the chat", |h| h.says("Message Saga") || h.says("Are you there?"));
+    let a = me.clone(); h.check("While the call goes on", move |_| on(&a) == Some(Stage::On));
+    h.shot("call-card");
+    h.click(120., 172.); h.wait(400);
+    saga.end_call(&saga.call_now().unwrap().id);
+    h.check("She hangs up", |h| h.says("Call ended"));
+    h.check("It stays in the chat", |h| h.says("Voice call, "));
+    let (a, b) = (me.clone(), saga.clone()); h.check("The line is closed on both sides", move |_| on(&a).is_none() && on(&b).is_none());
+    h.shot("call-note");
+
+    h.click(1307., 44.);
+    h.check("The button calls", |h| h.says("Calling"));
+    let b = saga.clone(); h.check("Her side rings", move |_| on(&b) == Some(Stage::Ringing));
+    saga.answer_call(&saga.call_now().map(|c| c.id).unwrap_or_default());
+    let a = me.clone(); h.check("She answers", move |_| on(&a) == Some(Stage::On));
+    h.click(934., 846.);
+    let b = saga.clone(); h.check("Hanging up reaches her", move |_| on(&b).is_none_or(|s| s == Stage::Over));
+    h.wait(1900);
+
+    h.click(1307., 44.);
+    let b = saga.clone(); h.check("It rings again", move |_| on(&b) == Some(Stage::Ringing));
+    saga.end_call(&saga.call_now().map(|c| c.id).unwrap_or_default());
+    h.check("Declined", |h| h.says("Declined"));
+    h.wait(1900);
+    h.check("The chat says so", |h| h.says("Saga didn’t answer"));
+
+    saga.call(&mira); let a = me.clone(); h.check("She calls once more", move |_| on(&a) == Some(Stage::Ringing));
+    saga.end_call(&saga.call_now().unwrap().id);
+    h.check("Giving up is a missed call", |h| h.says("Missed call"));
+    h.wait(1900);
+
+    leo.befriend(&mira).unwrap(); leo.call(&mira); h.wait(3500);
+    let a = me.clone(); h.check("A stranger can't ring", move |_| on(&a).is_none());
+    leo.end_call(&leo.call_now().map(|c| c.id).unwrap_or_default());
+
+    // Both call at the same moment: one call is left, and it connects by itself
+    me.call(&her); saga.call(&mira);
+    let (a, b) = (me.clone(), saga.clone()); h.check("Calling each other at once connects", move |_| on(&a) == Some(Stage::On) && on(&b) == Some(Stage::On) && a.call_now().unwrap().id == b.call_now().unwrap().id);
+    me.end_call(&me.call_now().map(|c| c.id).unwrap_or_default()); h.wait(2200);
+
+    // Hanging up at awkward moments must never break anything
+    for ms in [0, 30, 90, 180, 300, 500] { me.call(&her); h.wait(ms); if let Some(c) = me.call_now() { me.end_call(&c.id); } h.wait(1800); if let Some(c) = saga.call_now() { saga.end_call(&c.id); h.wait(1700); } }
+    for ms in [0, 60, 200, 400] { saga.call(&mira); let a = me.clone(); let end = Instant::now() + Duration::from_secs(5); while on(&a) != Some(Stage::Ringing) && Instant::now() < end { h.wait(20); } me.answer_call(&me.call_now().map(|c| c.id).unwrap_or_default()); h.wait(ms); if let Some(c) = saga.call_now() { saga.end_call(&c.id); } h.wait(1800); }
+    let (a, b) = (me.clone(), saga.clone()); h.check("Quick hang-ups leave nothing behind", move |_| on(&a).is_none() && on(&b).is_none());
+    saga.call(&mira); let a = me.clone(); h.check("And it still rings after", move |_| on(&a) == Some(Stage::Ringing));
+    me.answer_call(&me.call_now().map(|c| c.id).unwrap_or_default());
+    let a = me.clone(); h.check("And connects", move |_| on(&a) == Some(Stage::On));
+    run.block_on(me.stop());
+    let b = saga.clone(); h.check("Closing Shade hangs up", move |_| on(&b).is_none_or(|s| s == Stage::Over));
+    println!("{}/{}", h.good, h.good + h.bad);
+    run.block_on(async { saga.stop().await; leo.stop().await; });
 }

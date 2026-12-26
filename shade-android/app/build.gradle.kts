@@ -24,7 +24,13 @@ android {
             keyPassword = signing.getProperty("password")
         }
     }
-    buildTypes { release { signingConfig = signingConfigs.findByName("own") } }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.findByName("own")
+            // Every phone from the last ten years. Leaving out the Intel versions keeps the download small
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        }
+    }
     buildFeatures { buildConfig = true }
     packaging { jniLibs { excludes += listOf("lib/mips/**", "lib/mips64/**", "lib/armeabi/**") } }
     compileOptions {
@@ -41,6 +47,7 @@ dependencies {
     implementation("androidx.credentials:credentials:1.5.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("io.github.webrtc-sdk:android:150.7871.10") // Calls. WebRTC, BSD
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.fragment:fragment:1.8.9") // Only to lift the old one a library brings, which breaks photo picking
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.10.0")

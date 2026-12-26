@@ -1,5 +1,5 @@
 //! What the window knows, and everything a click can do. The engine does the real work.
-use crate::{settings::Tab, shade::Look, wall::Wall, design::Face, engine::{Body, Chat, Engine, Hit, Line, Mine, Net, Person, Update, news::{self, News}, now}, people};
+use crate::{settings::Tab, shade::Look, wall::Wall, design::Face, engine::{Body, Chat, Engine, calls::{Call, MISSED, Stage}, Hit, Line, Mine, Net, Person, Update, news::{self, News}, now}, people};
 use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 use freya::prelude::*;
 use serde_json::{Value, json};
@@ -28,6 +28,8 @@ pub struct Model {
     pub lesson: Option<u8>,
     /// A version to update to
     pub news: Option<News>,
+    /// Somebody on the line, and whether the call covers the conversation
+    pub call: Option<Call>, pub call_open: bool,
     /// The demo stands still at one moment, so its pictures can be compared
     clock: Option<i64>,
     turn: u32,
@@ -62,7 +64,7 @@ impl Model {
             open: Some(chats[5].id.clone()), chats: chats.into_iter().map(Rc::new).collect(), clock: Some(clock), prefs: json!({"pinned": people::pinned()}), ..Self::empty(None) }
     }
     fn empty(engine: Option<Engine>) -> Self {
-        Self { engine, signed: false, chats: vec![], me: Mine::default(), net: Net { online: true, relays: vec![] }, prefs: json!({}), open: None, pop: Pop::None, menu: None, asks: false, reply: None, edit: None, seek: false, toast: None, trying: false, about: false, dress: false, settings: None, locked: false, lesson: None, news: None, offline: false, clock: None, turn: 0 }
+        Self { engine, signed: false, chats: vec![], me: Mine::default(), net: Net { online: true, relays: vec![] }, prefs: json!({}), open: None, pop: Pop::None, menu: None, asks: false, reply: None, edit: None, seek: false, toast: None, trying: false, about: false, dress: false, settings: None, locked: false, lesson: None, news: None, call: None, call_open: false, offline: false, clock: None, turn: 0 }
     }
     /// A made-up chat to try the shade in. Nothing here is saved or sent.
     pub fn lesson(me: Mine) -> Self {
@@ -149,12 +151,13 @@ pub type State_ = State<Model>;
 
 /// Keeps the window in step with the engine.
 pub fn listen(mut model: State_, mut updates: UnboundedReceiver<Update>) {
+    let front = Platform::get().current_window().is_app_focused;
     spawn_in_window(async move {
         while let Some(update) = updates.recv().await {
             // Several often come together. One redraw is enough for all of them
             let mut batch = vec![update];
             while let Ok(u) = updates.try_recv() { batch.push(u); }
-            let (mut alerts, mut fell) = (vec![], false);
+            let (mut alerts, mut fell, mut call) = (vec![], false, None);
             {
                 let mut m = model.write();
                 for u in batch {
@@ -163,12 +166,19 @@ pub fn listen(mut model: State_, mut updates: UnboundedReceiver<Update>) {
                         Update::Me(me) => m.me = me,
                         Update::Net(n) => { if n.online { m.offline = false; } else if m.net.online { fell = true; } m.net = n; }
                         Update::News(n) => m.news = n,
+                        Update::Call(c) => {
+                            // A new call comes to the front. After that it stays where it was put
+                            if c.as_ref().map(|c| &c.id) != m.call.as_ref().map(|c| &c.id) { m.call_open = c.is_some(); }
+                            m.call = c.clone();
+                            call = Some(c);
+                        }
                         Update::Toast(t) => alerts.push((String::new(), String::new(), t)),
                         Update::Alert { room, title, text } => alerts.push((room, title, text)),
                         _ => {}
                     }
                 }
             }
+            if let Some(c) = call { sound(model, c.as_ref(), front()); }
             // A moment without a connection is normal while starting or waking up
             if fell { spawn_in_window(async move { timer(Duration::from_secs(4)).await; if !model.peek().net.online { model.write().offline = true; } }); }
             for (room, title, text) in alerts {
@@ -184,11 +194,37 @@ pub fn listen(mut model: State_, mut updates: UnboundedReceiver<Update>) {
                     // Nobody writes in your name while Shade is locked, and a stranger is accepted first
                     kind != "Requests" && !m.locked)
                 };
-                if !quiet { crate::mac::notify(&room, &title, if hide { "New message" } else { &text }, loud, answer); }
+                if !quiet { crate::mac::notify(&room, &title, if hide && text != MISSED { "New message" } else { &text }, loud, answer); }
             }
         }
     });
 }
+
+/// Rings, or plays the tone while the other side rings, and tells about a call when Shade isn't in front.
+fn sound(model: State_, call: Option<&Call>, front: bool) {
+    let stage = call.map(|c| c.stage);
+    let m = model.peek();
+    let hushed = call.is_some_and(|c| ["muted", "blocked", "no"].iter().any(|k| m.flag(k, &c.who)));
+    let night = m.on("Night") && !(7..22).contains(&Local::now().hour());
+    crate::mac::ring(match stage { Some(Stage::Ringing) if m.on("Sound") && !night && !hushed => Some(crate::mac::Ring::Bell), Some(Stage::Calling) => Some(crate::mac::Ring::Tone), _ => None });
+    match call { Some(c) if c.stage == Stage::Ringing => if !front && !hushed && let Some(chat) = m.chat(&c.who) { crate::mac::ringing(&c.who, &chat.title, !m.locked); }, _ => crate::mac::rung() }
+}
+pub fn may_call(m: &Model, c: &Chat) -> bool { !c.crowd() && !c.asking && m.lesson.is_none() && m.engine.as_ref().is_none_or(|e| e.may_call(&c.id)) }
+// The question about the microphone comes first, so nobody is on the line while it is asked
+fn with_mic(model: State_, then: impl FnOnce(Engine) + 'static) {
+    spawn_in_window(async move {
+        if !crate::mac::may_record().await { return note(model, "Allow the microphone in System Settings", None); }
+        if let Some(e) = model.peek().engine.clone() { then(e); }
+    });
+}
+pub fn call(mut model: State_, who: &str) {
+    if model.peek().call.is_some() { model.write().call_open = true; return; }
+    let who = who.to_string();
+    with_mic(model, move |e| e.call(&who));
+}
+pub fn answer_call(mut model: State_, id: &str) { let id = id.to_string(); model.write().call_open = true; with_mic(model, move |e| e.answer_call(&id)); }
+pub fn end_call(model: State_, id: &str) { if let Some(e) = &model.peek().engine { e.end_call(id); } }
+pub fn mute_call(model: State_, on: bool) { if let Some(e) = model.peek().engine.clone() { e.mute_call(on); } }
 
 /// Opens the page with the newest version in the browser.
 pub fn update() { let _ = std::process::Command::new("/usr/bin/open").arg(news::PAGE).spawn().map(|mut p| std::thread::spawn(move || p.wait())); }
@@ -199,12 +235,18 @@ pub fn hide_news(mut model: State_) {
 }
 
 /// Clicks on notifications open their chat, and answers typed there are sent.
-pub fn answer(model: State_) {
+pub fn answer(mut model: State_) {
     crate::mac::tidy();
     let Some(mut answers) = crate::mac::answers() else { return };
     spawn_in_window(async move {
         while let Some(a) = answers.recv().await {
             let known = model.peek().chat(&a.room).is_some();
+            let call = model.peek().call.clone().filter(|c| c.who == a.room && c.stage == Stage::Ringing);
+            if let Some(c) = call && !model.peek().locked && a.text.is_none() {
+                match a.act { crate::mac::Act::Take => answer_call(model, &c.id), crate::mac::Act::Drop => end_call(model, &c.id), crate::mac::Act::Open => model.write().call_open = true }
+                continue;
+            }
+            if a.act == crate::mac::Act::Drop { continue; }
             match (a.text.as_deref().map(str::trim), model.peek().engine.clone()) {
                 _ if !known => {}
                 (Some(text), Some(e)) => if !text.is_empty() && !model.peek().locked { e.send(&a.room, text, "", false); e.seen(&a.room); },
@@ -260,6 +302,7 @@ pub fn ask<T: Send + 'static, F: Future<Output = T> + Send + 'static>(model: Sta
 
 pub fn open(mut model: State_, id: &str) {
     let mut m = model.write();
+    m.call_open = false;
     (m.open, m.asks, m.reply, m.edit, m.seek, m.menu, m.pop, m.settings, m.dress) = (Some(id.into()), false, None, None, false, None, Pop::None, None, false);
     if m.engine.is_none() && let Some(c) = m.chats.iter_mut().find(|c| c.id == id) { Rc::make_mut(c).unread = false; }
 }

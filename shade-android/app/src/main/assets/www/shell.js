@@ -69,6 +69,7 @@
 
   // Android back: close whatever is on top. False means there is nothing left to close.
   window.shadeBack = () => {
+    if (window.shadeCall && shadeCall.busy()) return false; // Leaves Shade, and the call goes on
     if (window.shadeView && shadeView.close()) return true;
     const bin = document.querySelector('[aria-label="Delete recording"]');
     if (bin) { bin.click(); return true; }

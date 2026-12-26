@@ -1,5 +1,5 @@
 //! The main window: the chat list on the left, the open conversation on the right.
-use crate::{design::*, engine::{Chat, Engine, Update}, model::{self, Model, Pop, State_, chat_face, says}, panel::{About, Dress}, pop, room::Room, settings::{Locked, Settings, Tab}, shade::*, welcome::Welcome};
+use crate::{call::{Calling, Card}, design::*, engine::calls::Stage, engine::{Chat, Engine, Update}, model::{self, Model, Pop, State_, chat_face, says}, panel::{About, Dress}, pop, room::Room, settings::{Locked, Settings, Tab}, shade::*, welcome::Welcome};
 use freya::prelude::*;
 use std::{cell::RefCell, rc::Rc};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -66,8 +66,8 @@ impl Component for Main {
         rect().expanded().horizontal().content(Content::Flex)
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
                 if e.key == Key::Named(NamedKey::Escape) {
-                    let busy = { let m = model.peek(); m.settings.is_some() || m.pop != Pop::None || m.menu.is_some() || m.asks || m.reply.is_some() || m.about || m.edit.is_some() || m.seek };
-                    if busy { let mut m = model.write(); if m.settings.is_some() { m.settings = None; } else if m.pop != Pop::None || m.menu.is_some() { m.pop = Pop::None; m.menu = None; } else if m.seek { m.seek = false; } else if m.edit.is_some() { m.edit = None; } else if m.about && m.dress && m.reply.is_none() { m.dress = false; } else if m.asks { m.asks = false; } else if m.reply.is_some() { m.reply = None; } else { m.about = false; } }
+                    let busy = { let m = model.peek(); m.settings.is_some() || m.pop != Pop::None || m.menu.is_some() || m.asks || m.reply.is_some() || m.about || m.edit.is_some() || m.seek || m.call_open && m.call.as_ref().is_some_and(|c| c.stage != Stage::Ringing) };
+                    if busy { let mut m = model.write(); if m.settings.is_some() { m.settings = None; } else if m.pop != Pop::None || m.menu.is_some() { m.pop = Pop::None; m.menu = None; } else if m.call_open { m.call_open = false; } else if m.seek { m.seek = false; } else if m.edit.is_some() { m.edit = None; } else if m.about && m.dress && m.reply.is_none() { m.dress = false; } else if m.asks { m.asks = false; } else if m.reply.is_some() { m.reply = None; } else { m.about = false; } }
                     return;
                 }
                 if !(e.modifiers.contains(Modifiers::META) || e.modifiers.contains(Modifiers::CONTROL)) { return; }
@@ -78,7 +78,7 @@ impl Component for Main {
                 rect().expanded().background(ROOM).corner_radius(28.).overflow(Overflow::Clip).child(match m.current() {
                     Some(chat) => Room { model, shade, chat }.into_element(),
                     None => rect().expanded().center().spacing(28.).color(QUIET).child(Logo { size: 112., plain: true }).child(txt("Pick a chat to open it", 17., 400, 22., 0.)).into_element(),
-                }).maybe_child(m.toast.clone().map(|toast| pop::Note { model, toast, up: if m.open.is_some() { 112. } else { 28. } }))))
+                }).maybe_child(m.call.clone().filter(|_| m.call_open).map(|call| Calling { model, call })).maybe_child(m.toast.clone().map(|toast| pop::Note { model, toast, up: if m.open.is_some() { 112. } else { 28. } }))))
             .maybe_child(m.current().filter(|_| m.about && !m.dress).map(|chat| About { model, chat }))
             .maybe_child(m.current().filter(|_| m.about && m.dress).map(|chat| Dress { model, chat }))
             .maybe_child(m.settings.map(|tab| Settings { model, tab }))
@@ -143,6 +143,7 @@ impl Component for Sidebar {
                 rect().expanded().padding((0., 4., 0., 16.)).corner_radius(22.).background(0xFF2A2110).color(0xFFFFD98A).horizontal().cross_align(Alignment::Center).spacing(10.).content(Content::Flex)
                     .child(icon(icons::OFF, 18., 0xFFFFD98A)).child(rect().width(Size::flex(1.)).child(txt(if m.trying { "Connecting" } else { "You’re offline" }, 14., 500, 18., 0.)))
                     .child(rect().height(Size::px(44.)).padding((0., 12.)).center().on_press(move |_| model::reconnect(model)).child(txt("Try again", 14., 600, 18., 0.))))))
+            .maybe_child(m.call.clone().filter(|_| !m.call_open).map(|call| Card { model, call }))
             .maybe_child(m.news.clone().filter(|n| !n.hid && q.is_empty()).map(|n| rect().width(Size::fill()).height(Size::px(76.)).padding((12., 16., 0., 16.)).child(
                 rect().expanded().padding((0., 12., 0., 20.)).corner_radius(32.).background(FIELD).horizontal().cross_align(Alignment::Center).spacing(if n.urgent { 12. } else { 4. }).content(Content::Flex)
                     .child(rect().width(Size::flex(1.)).spacing(1.).child(line(if n.urgent { "Update Shade now" } else { "New version" }, 15., 500, 19., -0.01).width(Size::fill()))

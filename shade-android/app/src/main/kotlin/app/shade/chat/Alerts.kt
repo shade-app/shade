@@ -6,6 +6,7 @@
 package app.shade.chat
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,9 +17,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -30,6 +33,8 @@ object Alerts {
     private const val QUIET = "messages_quiet"
     const val LINK = "connection"
     private const val NEWS = "updates"
+    private const val CALLS = "calls"
+    private const val TALK = "talking"
 
     fun allowed(context: Context) = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
         (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
@@ -37,9 +42,41 @@ object Alerts {
     fun channels(context: Context) = context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(
         NotificationChannel(LOUD, "Messages", NotificationManager.IMPORTANCE_HIGH),
         NotificationChannel(QUIET, "Messages without sound", NotificationManager.IMPORTANCE_LOW),
+        // The ringing itself is ours, so it stops the moment somebody answers
+        NotificationChannel(CALLS, "Calls", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null); enableVibration(false) },
+        NotificationChannel(TALK, "Call in progress", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
         NotificationChannel(NEWS, "Important updates", NotificationManager.IMPORTANCE_DEFAULT),
         NotificationChannel(LINK, "Connection", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) }
     ))
+
+    private fun on(key: String, normal: Boolean = true) = Engine.settings().optJSONObject("on")?.optBoolean(key, normal) ?: normal
+    /** Whether a call may make a sound now. */
+    fun loud() = on("Sound") && !(on("Night") && LocalTime.now().hour.let { it >= 22 || it < 7 }) && Calls.now?.let { hidden(it.who) } != true
+    private fun hidden(room: String) = Engine.settings().let { s -> listOf("muted", "tucked").any { s.optJSONObject(it)?.optBoolean(room) == true } }
+
+    private fun screen(context: Context, action: String) = PendingIntent.getActivity(context, action.hashCode(), Intent(context, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+    private fun hang(context: Context, call: Calls.Call) = PendingIntent.getBroadcast(context, 5, Intent(context, HangUp::class.java).putExtra("call", call.id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+    /** Somebody is calling. On a locked phone this opens the call screen by itself. */
+    fun ring(context: Context, call: Calls.Call) {
+        if (Engine.screen != null || !allowed(context) || hidden(call.who)) return // Shade is open and shows it
+        val person = Person.Builder().setName(Engine.name(call.who)).setImportant(true).build()
+        val note = NotificationCompat.Builder(context, CALLS).setSmallIcon(R.drawable.ic_note)
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person, hang(context, call), screen(context, "answer:${call.id}")))
+            .setContentText("Voice call").setCategory(NotificationCompat.CATEGORY_CALL).setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true).setPriority(NotificationCompat.PRIORITY_MAX).setTimeoutAfter(60_000)
+            .setContentIntent(screen(context, "call")).setFullScreenIntent(screen(context, "call"), true).build()
+        try { NotificationManagerCompat.from(context).notify("ring", 4, note) } catch (_: SecurityException) {}
+    }
+    fun hushCall(context: Context) = NotificationManagerCompat.from(context).cancel("ring", 4)
+
+    fun talking(context: Context, call: Calls.Call): Notification {
+        val person = Person.Builder().setName(Engine.name(call.who)).setImportant(true).build()
+        return NotificationCompat.Builder(context, TALK).setSmallIcon(R.drawable.ic_note)
+            .setStyle(NotificationCompat.CallStyle.forOngoingCall(person, hang(context, call)))
+            .setContentText("Voice call").setCategory(NotificationCompat.CATEGORY_CALL).setOngoing(true).setContentIntent(screen(context, "call"))
+            .apply { if (call.since > 0) setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - call.since)).setUsesChronometer(true) else setShowWhen(false) }.build()
+    }
 
     /** Says who wrote. What they wrote only shows if you turned that on and the chat's shade is up. */
     fun message(context: Context, room: String, author: String, text: String, kind: Int) {
@@ -56,6 +93,7 @@ object Alerts {
         val covered = has("shaded") || !on("Preview", false)
         val body = when {
             request -> "Wants to chat with you"
+            kind == 17 -> text // A missed call
             covered -> "New message"
             else -> (if (group) Engine.name(author) + ": " else "") + if (kind == 15) Engine.fileName(text) else text.take(300)
         }
@@ -102,6 +140,30 @@ class Answer : BroadcastReceiver() {
         if (!Engine.signedIn) return
         val busy = goAsync()
         Engine.scope.launch { try { if (text.isNotEmpty()) Engine.answer(room, text); Alerts.clear(context, room) } finally { busy.finish() } }
+    }
+}
+
+/** Declining or hanging up from a notification. */
+class HangUp : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) { Calls.stop(intent.getStringExtra("call") ?: return) }
+}
+
+/** Keeps a call going, microphone included, while Shade isn't on screen. */
+class CallService : Service() {
+    override fun onBind(intent: Intent?) = null
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val call = Calls.now
+        // Android wants to see the notification even if the call is already over
+        try {
+            ServiceCompat.startForeground(this, 6, call?.let { Alerts.talking(this, it) } ?: NotificationCompat.Builder(this, Alerts.LINK).setSmallIcon(R.drawable.ic_note).build(), if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
+        } catch (e: Exception) { Log.w("Shade", "Call service not allowed", e); stopSelf(); return START_NOT_STICKY }
+        if (call == null || call.state == "over") { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE); stopSelf() }
+        return START_NOT_STICKY
+    }
+    companion object {
+        fun start(context: Context) { runCatching { ContextCompat.startForegroundService(context, Intent(context, CallService::class.java)) }.onFailure { Log.w("Shade", "Call service", it) } }
+        fun refresh(context: Context) { Calls.now?.takeIf { it.state != "ringing" && it.state != "over" }?.let { runCatching { NotificationManagerCompat.from(context).notify(6, Alerts.talking(context, it)) } } }
+        fun stop(context: Context) { context.stopService(Intent(context, CallService::class.java)) }
     }
 }
 

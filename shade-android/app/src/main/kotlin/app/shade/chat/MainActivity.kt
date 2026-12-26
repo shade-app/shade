@@ -13,6 +13,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -108,7 +109,40 @@ class MainActivity : ComponentActivity() {
         errand = true
         runCatching { startActivity(open) }.onFailure { errand = false }
     }
-    private val askMic = registerForActivityResult(RequestPermission()) { }
+    private val askMic = registerForActivityResult(RequestPermission()) { ok -> val next = afterMic; afterMic = null; if (ok) next?.invoke() else if (next != null) push(JSONObject().put("t", "toast").put("text", "Shade needs the microphone for calls")) }
+    private var afterMic: (() -> Unit)? = null
+    private fun withMic(next: () -> Unit) = runOnUiThread {
+        recorder.cancel()
+        player.stop()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) next()
+        else { afterMic = next; errand = true; askMic.launch(Manifest.permission.RECORD_AUDIO) }
+    }
+
+    // A call shows over the lock screen, and only the call: never a chat behind it
+    private var owes = false // The app's own lock, put off until the call is over
+    private var talking = false
+    private fun callChanged() = runOnUiThread {
+        val live = Calls.now != null
+        if (live == talking) return@runOnUiThread
+        talking = live
+        volumeControlStream = if (live) AudioManager.STREAM_VOICE_CALL else AudioManager.USE_DEFAULT_STREAM_TYPE
+        awake(live)
+        val shut = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        if (live) { overLock(true); if (shut) onlyCall(); return@runOnUiThread }
+        // Straight back to the lock screen. Leaving comes first: doing both at once makes Android wait five seconds
+        if (shut && Engine.screen != null) { web.visibility = View.INVISIBLE; moveTaskToBack(true) } else overLock(false)
+        if (owes) { owes = false; leftAt = 0L; if (!shut && Engine.screen != null) lockUp() }
+    }
+    private fun overLock(on: Boolean) {
+        if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(on); setTurnScreenOn(on) }
+        else @Suppress("DEPRECATION") { val f = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON; if (on) window.addFlags(f) else window.clearFlags(f) }
+    }
+    private fun onlyCall() {
+        web.visibility = View.INVISIBLE
+        if (!page) { web.visibility = View.VISIBLE; return } // A page that is still loading starts with the call
+        push(JSONObject().put("t", "call").put("call", Calls.shown() ?: JSONObject.NULL))
+        web.postVisualStateCallback(1, object : WebView.VisualStateCallback() { override fun onComplete(id: Long) { if (Calls.now != null) web.visibility = View.VISIBLE } })
+    }
     private lateinit var recorder: Recorder
     private lateinit var player: Player
 
@@ -198,9 +232,13 @@ class MainActivity : ComponentActivity() {
         })
         root.postDelayed({ show() }, 3000)
 
+        Calls.watcher = watch
+        callChanged()
         if (savedInstanceState == null) follow(intent)
         web.loadUrl("https://${WebViewAssetLoader.DEFAULT_DOMAIN}/assets/www/index.html" + if (demo()) "?demo" else "")
     }
+
+    private val watch: () -> Unit = { callChanged() }
 
     // Test builds can show the design's demo people, to compare with the original
     private fun demo(): Boolean {
@@ -217,10 +255,11 @@ class MainActivity : ComponentActivity() {
     // Opened from a notification, or from a friend's link
     private var link: JSONObject? = null
     private fun follow(intent: Intent) {
+        intent.action?.takeIf { it.startsWith("answer:") }?.let { a -> withMic { Calls.accept(a.removePrefix("answer:")) }; intent.action = null }
         link = intent.getStringExtra("room")?.takeIf { intent.action?.startsWith("open:") == true }?.let { JSONObject().put("t", "open").put("room", it) }
             ?: intent.data?.takeIf { it.scheme == "nostr" }?.let { JSONObject().put("t", "link").put("text", it.toString().take(500)) }
         if (BuildConfig.DEBUG) intent.getStringExtra("testRelays")?.let {
-            getSharedPreferences("test", MODE_PRIVATE).edit().putString("relays", it).putString("photos", intent.getStringExtra("testPhotos")).putString("news", intent.getStringExtra("testNews")).commit()
+            getSharedPreferences("test", MODE_PRIVATE).edit().putString("relays", it).putString("photos", intent.getStringExtra("testPhotos")).putString("news", intent.getStringExtra("testNews")).putString("turn", intent.getStringExtra("testTurn")).commit()
         }
         if (Engine.screen != null) sendLink()
     }
@@ -236,14 +275,20 @@ class MainActivity : ComponentActivity() {
         if (errand && away > 30_000) push(JSONObject().put("t", "away"))
         errand = false
         watchTilt()
-        if (Engine.signedIn && option("Lock", false) && (locked || leftAt == 0L || away > 30_000)) {
+        val shut = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        if (Calls.now != null) { if (shut) onlyCall(); if (locked || leftAt == 0L || away > 30_000) owes = true }
+        else if (shut && talking) web.visibility = View.INVISIBLE
+        else { if (!locked) web.visibility = View.VISIBLE; if (locked || leftAt == 0L || away > 30_000) lockUp() }
+        if (page) sendLink()
+    }
+    private fun lockUp() {
+        if (Engine.signedIn && option("Lock", false)) {
             val ask = @Suppress("DEPRECATION") getSystemService(KeyguardManager::class.java).createConfirmDeviceCredentialIntent("Shade", null)
             if (ask != null) {
                 web.visibility = View.INVISIBLE
                 if (!locked) { locked = true; unlock.launch(ask) }
             }
         }
-        if (page) sendLink()
     }
 
     // Android can take a second to say the app has stopped. This comes the moment you go home or switch app.
@@ -260,6 +305,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (Calls.now == null) overLock(false)
         getSystemService(SensorManager::class.java).unregisterListener(tilt)
         if (!errand) leave()
         recorder.cancel()
@@ -331,6 +377,7 @@ class MainActivity : ComponentActivity() {
     private fun push(o: JSONObject) { if (page) web.evaluateJavascript("window.shade && shade.push($o)", null) }
 
     override fun onDestroy() {
+        if (Calls.watcher === watch) Calls.watcher = null
         if (SignerScreen.launcher === signer) SignerScreen.launcher = null
         fileCallback?.onReceiveValue(null)
         fileCallback = null
@@ -435,6 +482,11 @@ class MainActivity : ComponentActivity() {
             "react" -> Engine.react(room, a.getString("id"), a.getString("emoji"))
             "photo" -> runOnUiThread { photoRoom = room; photoFlag = if (a.optBoolean("scratch")) "scratch" else ""; errand = true; pickPhotos.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
             "wall" -> runOnUiThread { photoRoom = room; errand = true; pickWall.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
+            "call" -> withMic { Calls.call(room) }
+            "answercall" -> { val id = a.getString("id"); withMic { Calls.accept(id) } }
+            "endcall" -> Calls.stop(a.getString("id"))
+            "mutecall" -> Calls.mute(a.getBoolean("on"))
+            "speakercall" -> Calls.speaker(a.getBoolean("on"))
             "relays" -> Engine.setRelays(a.getJSONArray("relays").let { r -> List(r.length()) { "wss://" + r.getString(it).removePrefix("wss://") } })
             "reconnect" -> Engine.reconnect()
             "hidenews" -> Engine.hideNews()

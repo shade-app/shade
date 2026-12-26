@@ -120,6 +120,7 @@ object Engine {
         store.get("settings")?.let { photos.tidyWalls(it) }
         store.get("me")?.let { me = it }
         if (newest() == null) News.tidy(app) // Allowing installs can restart Shade while the installer still needs the file
+        Calls.init(app)
         scope.launch { pushRooms() }
         app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { scope.launch { reconnect() } }
@@ -131,6 +132,8 @@ object Engine {
     private fun test(key: String) = if (BuildConfig.DEBUG) app.getSharedPreferences("test", Context.MODE_PRIVATE).getString(key, null)?.split(",") else null
     private fun lookup() = test("relays") ?: LOOKUP
     private fun hosts() = test("photos") ?: PHOTO_HOSTS
+    fun testLogin() = test("turn")?.singleOrNull()
+    fun testTurn() = test("turn")?.takeIf { it.size == 3 }
     fun inbox(): List<String> = store.get("inbox")?.let { list(it) } ?: test("relays") ?: INBOX
     private fun list(json: String) = JSONArray(json).let { a -> List(a.length()) { a.getString(it) } }
 
@@ -173,6 +176,7 @@ object Engine {
         me = ""
         work?.cancelAndJoin()
         work = null
+        Calls.drop()
         client?.let { runCatching { it.shutdown() } }
         client = null
         signer = null
@@ -384,6 +388,8 @@ object Engine {
             val last = store.get("synced:$url")?.toLongOrNull()
             val filter = if (last == null) mine else mine.since(Timestamp.fromSecs((last - 3 * DAY).coerceAtLeast(0).toULong()))
             c.subscribe(target = ReqTarget.manual(mapOf(RelayUrl.parse(url) to listOf(filter))), id = "inbox-" + sha256(url.toByteArray()).take(8))
+            // Calls are only worth hearing about as they happen. On its own, so a relay that doesn’t know them still sends messages
+            if (Calls.ready()) c.subscribe(target = ReqTarget.manual(mapOf(RelayUrl.parse(url) to listOf(Filter().kind(Kind(21059u)).pubkey(PublicKey.parse(me)).since(Timestamp.fromSecs((now() - 60).toULong()))))), id = "calls-" + sha256(url.toByteArray()).take(8))
         } catch (e: CancellationException) { throw e } catch (e: Exception) { log("Subscribe $url: ${e.message}") } }
     }
 
@@ -513,12 +519,18 @@ object Engine {
                 if (unwrap(event)) store.see(id) else { opened.remove(id); if (stuck.size < 5000) stuck[id] = event }
             }
         }
+        // Calls don't wait behind a long list of old messages
+        val signals = Channel<Event>(64)
+        launch {
+            val opened = LinkedHashSet<String>()
+            for (event in signals) if (opened.add(event.id().toHex())) { hear(event); if (opened.size > 500) opened.remove(opened.first()) }
+        }
         while (true) {
             val note = stream.next() ?: break
             if (note is ClientNotification.Shutdown) break
             if (note !is ClientNotification.Message) continue
             when (val message = note.message.asEnum()) {
-                is RelayMessageEnum.EventMsg -> if (message.event.kind() == Kind(1059u)) envelopes.send(message.event)
+                is RelayMessageEnum.EventMsg -> if (message.event.kind() == Kind(1059u)) envelopes.send(message.event) else if (message.event.kind() == Kind(21059u)) signals.trySend(message.event)
                 is RelayMessageEnum.EndOfStoredEvents -> if (message.subscriptionId.startsWith("inbox-")) {
                     val url = note.relayUrl.toString().trimEnd('/')
                     heard[url] = 0L to 0L
@@ -527,6 +539,59 @@ object Engine {
                 else -> {}
             }
         }
+    }
+
+    /* ---------- Calls ---------- */
+
+    // Something about a call, signed by whoever sent it, in an envelope relays don't keep
+    private suspend fun hear(event: Event) {
+        val sign = signer ?: return
+        try {
+            if (!event.verify()) return
+            val inside = Event.fromJson(sign.nip44DecryptAsync(event.author(), event.content()))
+            val kind = inside.kind().asU16().toInt()
+            if (kind !in Calls.OFFER..Calls.AGAIN || !inside.verify()) return
+            val tags = inside.tags().toVec().map { it.asVec() }.filter { it.size > 1 }
+            if (tags.count { it[0] == "p" } != 1 || tags.none { it[0] == "p" && it[1] == me }) { if (inside.author().toHex() != me) return } // Group calls come later
+            val id = tags.firstOrNull { it[0] == "call-id" }?.get(1) ?: return
+            Calls.heard(inside.author().toHex(), kind, id, inside.createdAt().asSecs().toLong(), inside.content(), tags.none { it[0] == "call-type" && it[1] != "voice" })
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { log("Could not open a call: ${e.message}") }
+    }
+
+    /** Sends something about a call. Nobody waits for it: the call notices by itself when nothing comes back. */
+    fun signal(who: String, kind: Int, call: String, content: String = "", vararg more: Pair<String, String>) = scope.launch {
+        val sign = signer ?: return@launch
+        try {
+            val to = PublicKey.parse(who)
+            val tags = listOf("p" to who, "call-id" to call, "alt" to "WebRTC call") + more
+            val inside = EventBuilder(Kind(kind.toUShort()), content).tags(tags.map { (k, v) -> Tag.custom(k, listOf(v)) }).finalizeAsync(sign)
+            val once = Keys.generate()
+            val event = EventBuilder(Kind(21059u), once.nip44Encrypt(to, inside.asJson())).tags(listOf(Tag.custom("p", listOf(who)))).finalize(once)
+            val relays = inboxOf(who)
+            relays.forEach { if (!up(it)) attach(it) }
+            if (deliver(event, relays).isEmpty()) log("Nobody took call message $kind")
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { log("Signal: ${e.message}") }
+    }
+
+    private fun listed(what: String, room: String) = settings().optJSONObject(what)?.optBoolean(room) == true
+    fun mayCall(who: String) = signedIn && Calls.ready() && who != me && store.room(who)?.members?.size == 1 && !isRequest(who) && !listed("blocked", who)
+    /** Only friends can make this phone ring. */
+    fun mayRing(who: String) = mayCall(who) && settings().optJSONObject("on")?.optBoolean("Calls", true) != false
+    fun knowsCall(id: String) = store.message("call-$id") != null
+
+    /** What stays in the chat after a call. */
+    fun callNote(who: String, id: String, how: String, secs: Long) {
+        val missed = how == "missed"
+        val body = JSONObject().put("call", how).put("secs", secs).toString()
+        if (!store.add(Message("call-$id", who, if (missed || how == "declined") who else me, now(), 17, "", body, "", fades(who)), null)) return
+        if (missed && screen == null) Alerts.message(app, who, who, "Missed call", 17)
+        if (looking == who && screen != null) store.read(who, now())
+        touch(who)
+    }
+    /** Tells somebody whose phone was off that I called. Apps that don't know about this show the words. */
+    fun leaveCall(who: String, id: String) = scope.launch {
+        val r = store.room(who) ?: return@launch
+        out(r, 14, 18, "I tried to call you", "", fades(who), listOf(Tag.custom("shade", listOf("call")), Tag.custom("call-id", listOf(id))))
     }
 
     /** Opens one envelope. False means try again later, for example when a signer app is not around. */
@@ -584,6 +649,11 @@ object Engine {
             val target = tag("e") ?: return
             if (store.get("taken:$target:$author") != null || (tag("expiration")?.toLongOrNull() ?: Long.MAX_VALUE) <= now()) return
             changed(target, author, at, rumor.content().take(20_000))
+            return
+        }
+        if (kind == 14 && tag("shade") == "call") {
+            val call = tag("call-id")?.takeIf { it.length in 8..64 } ?: return
+            if (author != me && others.size == 1 && store.room(room) != null && !isRequest(room) && !listed("blocked", room)) callNote(author, call, "missed", 0)
             return
         }
         if (kind == 14 && tag("shade") == "timer") {
@@ -857,6 +927,7 @@ object Engine {
         if (!signedIn) return@apply
         val rooms = store.rooms()
         put("news", news() ?: JSONObject.NULL)
+        put("calls", Calls.ready()).put("call", Calls.shown() ?: JSONObject.NULL)
         put("me", mine()).put("settings", settings()).put("rooms", JSONArray(rooms.map { room(it) }))
         put("people", JSONArray(rooms.flatMap { it.members }.distinct().map { person(it) }))
         put("net", JSONObject().put("online", online || work == null).put("relays", JSONArray(inbox().map { JSONArray(listOf(it.removePrefix("wss://"), 0)) })))
@@ -871,7 +942,7 @@ object Engine {
         val moods = store.reactions(r.id).groupBy { it.ref }
         val asking = isRequest(r.id)
         return JSONObject().put("id", r.id).put("title", r.title).put("members", JSONArray(r.members)).put("ask", asking)
-            .put("at", thread.lastOrNull()?.at ?: r.created).put("timer", timer(r.id)).put("unread", thread.any { it.kind != 17 && it.author != me && it.at > r.readAt })
+            .put("at", thread.lastOrNull()?.at ?: r.created).put("timer", timer(r.id)).put("unread", thread.any { (it.kind != 17 || it.text.startsWith("{\"call\":\"missed\"")) && it.author != me && it.at > r.readAt })
             .put("thread", JSONArray(thread.map { m ->
                 val o = JSONObject().put("id", m.id).put("from", if (m.author == me) "" else m.author).put("at", m.at)
                 if (m.mark.isNotEmpty()) o.put("mark", m.mark)
@@ -902,6 +973,13 @@ object Engine {
     private fun words(m: Message): String {
         val who = if (m.author == me) "You" else name(m.author)
         val about = JSONObject(m.text)
+        if (about.has("call")) return when (about.optString("call")) {
+            "done" -> "Voice call, " + about.optLong("secs").let { if (it == 1L) "1 second" else if (it < 60) "$it seconds" else if (it < 120) "1 minute" else "${it / 60} minutes" }
+            "missed" -> "Missed call"
+            "declined" -> "You declined a call"
+            "none", "refused" -> "${name(m.room)} didn’t answer"
+            else -> "The call didn’t connect"
+        }
         return if (!about.has("timer")) "" else if (about.optLong("timer") == 0L) "$who turned off disappearing messages" else "$who set new messages to disappear after ${span(about.optLong("timer"))}"
     }
 

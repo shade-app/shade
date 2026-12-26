@@ -10,7 +10,7 @@ mod real {
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
     /// A click on a notification, or an answer typed into it.
-    pub struct Answer { pub room: String, pub text: Option<String> }
+    pub struct Answer { pub room: String, pub text: Option<String>, pub act: super::Act }
     static ANSWERS: OnceLock<UnboundedSender<Answer>> = OnceLock::new();
 
     define_class!(
@@ -25,8 +25,10 @@ mod real {
                 let room = got.notification().request().content().threadIdentifier().to_string();
                 let text = got.downcast_ref::<UNTextInputNotificationResponse>().map(|t| t.userText().to_string());
                 // Swiping one away is not an answer
-                let away = got.actionIdentifier().to_string().ends_with("DismissActionIdentifier");
-                if !away && !room.is_empty() && let Some(tell) = ANSWERS.get() { let _ = tell.send(Answer { room, text }); }
+                let what = got.actionIdentifier().to_string();
+                let away = what.ends_with("DismissActionIdentifier");
+                let act = match &*what { "take" => super::Act::Take, "drop" => super::Act::Drop, _ => super::Act::Open };
+                if !away && !room.is_empty() && let Some(tell) = ANSWERS.get() { let _ = tell.send(Answer { room, text, act }); }
                 done.call(());
             }
         }
@@ -42,7 +44,7 @@ mod real {
         c.setDelegate(Some(ProtocolObject::from_ref(&*ears)));
         // The centre does not keep it, and it is needed for as long as Shade runs
         std::mem::forget(ears);
-        c.setNotificationCategories(&NSSet::from_retained_slice(&[replies()]));
+        c.setNotificationCategories(&NSSet::from_retained_slice(&[replies(), answers_call()]));
         Some(hear)
     }
     /// Notifications of this kind have a box to answer in.
@@ -51,6 +53,40 @@ mod real {
         let reply = UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(&s("reply"), &s("Reply"), UNNotificationActionOptions::empty(), &s("Send"), &s("Message"));
         let reply: Retained<UNNotificationAction> = reply.into_super();
         UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(&s("chat"), &NSArray::from_retained_slice(&[reply]), &NSArray::new(), UNNotificationCategoryOptions::empty())
+    }
+
+    /// Somebody calling can be answered or declined without looking for the window.
+    fn answers_call() -> Retained<UNNotificationCategory> {
+        let s = NSString::from_str;
+        let act = |id: &str, title: &str, how| UNNotificationAction::actionWithIdentifier_title_options(&s(id), &s(title), how);
+        UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(&s("call"), &NSArray::from_retained_slice(&[act("take", "Answer", UNNotificationActionOptions::Foreground), act("drop", "Decline", UNNotificationActionOptions::empty())]), &NSArray::new(), UNNotificationCategoryOptions::empty())
+    }
+    pub fn ringing(room: &str, title: &str, answer: bool) {
+        let Some(c) = center() else { return };
+        let words = UNMutableNotificationContent::new();
+        words.setTitle(&NSString::from_str(title));
+        words.setBody(&NSString::from_str("Calling you"));
+        words.setThreadIdentifier(&NSString::from_str(room));
+        if answer { words.setCategoryIdentifier(&NSString::from_str("call")); }
+        c.addNotificationRequest_withCompletionHandler(&UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str("ringing"), &words, None), None);
+    }
+    /// Nobody is ringing any more.
+    pub fn rung() { if let Some(c) = center() { c.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(&[NSString::from_str("ringing")])); } }
+
+    /// Starts one sound over and over, or stops it. Only from the window's own thread.
+    pub fn ring(what: Option<super::Ring>) {
+        thread_local! { static ON: std::cell::RefCell<Option<(super::Ring, Option<Sound>)>> = const { std::cell::RefCell::new(None) }; }
+        ON.with_borrow_mut(|on| {
+            if on.as_ref().map(|o| o.0) == what { return; }
+            if let Some((_, Some(s))) = on.take() { unsafe { s.0.stop(); } }
+            *on = what.map(|w| {
+                // The Mac's own ringtone, played from where macOS keeps it
+                let data = match w { super::Ring::Tone => Some(super::tone()), super::Ring::Bell => ["/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones/Opening.m4r", "/System/Library/Sounds/Glass.aiff"].iter().find_map(|f| std::fs::read(f).ok()) };
+                let sound = data.and_then(|d| Sound::new(&d));
+                if let Some(s) = &sound { unsafe { s.0.setNumberOfLoops(-1); } s.play(); }
+                (w, sound)
+            });
+        });
     }
 
     /// Notifications only exist for an app with its own bundle. Asking without one crashes.
@@ -137,7 +173,7 @@ mod real {
         let ears = Ears::new();
         let hears: Bool = unsafe { msg_send![&*ears, respondsToSelector: objc2::sel!(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:)] };
         let set = Recorder::ready().is_some();
-        hears.as_bool() && Ears::class().name() == c"ShadeAnswers" && replies().actions().count() == 1 && set
+        hears.as_bool() && Ears::class().name() == c"ShadeAnswers" && replies().actions().count() == 1 && answers_call().actions().count() == 2 && Sound::new(&super::tone()).is_some() && set
     }
     /// Recordings left behind if Shade was stopped in the middle of one.
     pub fn tidy() {
@@ -157,6 +193,31 @@ mod real {
         pub fn heard(&self) -> Option<f32> { unsafe { self.0.isPlaying().then(|| (self.0.currentTime() / self.0.duration().max(0.01)) as f32) } }
     }
 }
+/// What somebody did with a notification.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Act { Open, Take, Drop }
+/// Somebody is calling, or their side is ringing.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Ring { Bell, Tone }
+/// The tone of a phone that rings somewhere else: a second of sound in every five.
+#[cfg(target_os = "macos")]
+fn tone() -> Vec<u8> {
+    const RATE: u32 = 8000;
+    let body: Vec<u8> = (0..RATE * 5).flat_map(|n| {
+        let t = n as f32 / RATE as f32;
+        let soft = (t * 50.).min((1. - t) * 50.).clamp(0., 1.);
+        (((t * 425. * std::f32::consts::TAU).sin() * soft * 2600.) as i16).to_le_bytes()
+    }).collect();
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + body.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    out.extend(RATE.to_le_bytes());
+    out.extend((RATE * 2).to_le_bytes());
+    out.extend(b"\x02\0\x10\0data");
+    out.extend((body.len() as u32).to_le_bytes());
+    out.extend(body);
+    out
+}
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     // None of this turns on the microphone or shows a notification
@@ -171,7 +232,10 @@ mod none {
     pub fn ask_to_notify() {}
     pub async fn prove(_: &str) -> bool { true }
     pub fn notify(_: &str, _: &str, _: &str, _: bool, _: bool) {}
-    pub struct Answer { pub room: String, pub text: Option<String> }
+    pub struct Answer { pub room: String, pub text: Option<String>, pub act: super::Act }
+    pub fn ringing(_: &str, _: &str, _: bool) {}
+    pub fn rung() {}
+    pub fn ring(_: Option<super::Ring>) {}
     pub fn answers() -> Option<tokio::sync::mpsc::UnboundedReceiver<Answer>> { None }
     pub async fn may_record() -> bool { false }
     pub struct Recorder;
@@ -189,6 +253,7 @@ pub use none::*;
 mod pretend {
     use std::time::Instant;
     pub async fn may_record() -> bool { true }
+    pub fn ring(_: Option<super::Ring>) {}
     pub struct Recorder(Instant);
     impl Recorder {
         pub fn start() -> Option<Self> { Some(Self(Instant::now())) }
@@ -198,4 +263,4 @@ mod pretend {
     }
 }
 #[cfg(feature = "look")]
-pub use pretend::{Recorder, may_record};
+pub use pretend::{Recorder, may_record, ring};

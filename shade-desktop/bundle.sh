@@ -20,7 +20,7 @@ cat > "$APP/Contents/Info.plist" <<P
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>Shade</string><key>CFBundleExecutable</key><string>shade</string><key>CFBundleIdentifier</key><string>app.shade.desktop</string>
 <key>CFBundleIconFile</key><string>shade</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>$VERSION</string><key>CFBundleVersion</key><string>1</string>
-<key>NSMicrophoneUsageDescription</key><string>For the voice messages you record.</string>
+<key>NSMicrophoneUsageDescription</key><string>For calls and the voice messages you record.</string>
 <key>NSHighResolutionCapable</key><true/><key>LSMinimumSystemVersion</key><string>12.0</string>
 </dict></plist>
 P

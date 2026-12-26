@@ -8,12 +8,21 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (scene, out) = (a[1].as_str(), &a[2]);
     let scale = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(1.);
-    let size = match scene { "small" => (900., 600.), _ => (1440., 900.) };
+    let size = match scene { "small" | "smallring" => (900., 600.), _ => (1440., 900.) };
     let set: fn(&mut Model) = match scene {
         "welcome" | "make" | "key" => |m| m.signed = false,
         "lonely" => |m| { m.chats.clear(); m.open = None; },
         "empty" => |m| m.open = None,
         "lesson" | "lessondown" | "lessonhold" | "lessonend" => |m| m.lesson = Some(0),
+        "ring" | "talkto" | "calldown" | "callcard" | "smallring" => |m| {
+            use shade::engine::calls::{Call, Stage};
+            let what = std::env::args().nth(1).unwrap();
+            m.open = Some(m.chats[4].id.clone());
+            let since = std::time::Instant::now().checked_sub(Duration::from_secs(252));
+            m.call = Some(Call { id: "demo-call".into(), who: m.chats[4].id.clone(), stage: if what.ends_with("ring") { Stage::Ringing } else { Stage::On }, since, muted: what == "calldown", why: "" });
+            m.call_open = what != "callcard";
+            if what == "callcard" { m.open = Some(m.chats[1].id.clone()); }
+        },
         "news" | "newsset" => |m| { m.news = Some(shade::engine::news::News { version: "0.5.0".into(), note: "Encrypted backups".into(), urgent: false, hid: false }); if std::env::args().nth(1).unwrap() == "newsset" { m.settings = Some(Tab::Home); } },
         "newsnow" => |m| m.news = Some(shade::engine::news::News { version: "0.5.0".into(), note: "Fixes a security problem with photos".into(), urgent: true, hid: false }),
         "offline" => |m| { m.offline = true; let c = Rc::make_mut(&mut m.chats[4]); let mut last = c.thread[4].clone(); (last.id, last.mark, last.mood) = ("a".into(), "fail".into(), String::new()); last.body = Body::Text("I’ll bring the coffee".into());
@@ -48,6 +57,9 @@ fn main() {
             if s == "lessonhold" || s == "lessonend" { t.move_cursor((360., 640.)); t.press_cursor((360., 640.)); wait(&mut t, 500); }
             if s == "lessonend" { t.release_cursor((360., 640.)); wait(&mut t, 400); drag(&mut t, (720., 678.), (720., 300.)); t.release_cursor((720., 300.)); wait(&mut t, 700); }
         }
+        "calldown" => { drag(&mut t, (888., 60.), (888., 560.)); t.release_cursor((888., 560.)); wait(&mut t, 600); }
+        "ring" | "smallring" => { for _ in 0..80 { std::thread::sleep(Duration::from_millis(10)); wait(&mut t, 8); } }
+        "talkto" => { for _ in 0..80 { std::thread::sleep(Duration::from_millis(10)); wait(&mut t, 8); } }
         "half" => drag(&mut t, (888., 94.), (888., 491.)),
         "down" | "peek" => {
             drag(&mut t, (888., 94.), (888., 400.)); t.release_cursor((888., 400.)); wait(&mut t, 600);

@@ -49,11 +49,14 @@ pub fn use_shade() -> Shade {
 }
 
 /// Moves a number over time, easing out. A newer run on the same counter stops this one.
-fn glide(mut run: State<u32>, from: f32, to: f32, ms: f32, mut each: impl FnMut(f32) + 'static, done: impl FnOnce() + 'static) {
+fn glide(run: State<u32>, from: f32, to: f32, ms: f32, each: impl FnMut(f32) + 'static, done: impl FnOnce() + 'static) { spawn_in_window(slide(run, from, to, ms, each, done)); }
+/// The same, but it ends with the part of the window that started it.
+pub(crate) fn glide_here(run: State<u32>, from: f32, to: f32, ms: f32, each: impl FnMut(f32) + 'static, done: impl FnOnce() + 'static) { spawn(slide(run, from, to, ms, each, done)); }
+fn slide(mut run: State<u32>, from: f32, to: f32, ms: f32, mut each: impl FnMut(f32) + 'static, done: impl FnOnce() + 'static) -> impl Future<Output = ()> + 'static {
     let mine = *run.peek() + 1;
     run.set(mine);
     let (ticker, platform) = (RenderingTicker::get(), Platform::get().current_window());
-    spawn_in_window(async move {
+    async move {
         platform.request_redraw();
         let mut start = None;
         loop {
@@ -65,7 +68,7 @@ fn glide(mut run: State<u32>, from: f32, to: f32, ms: f32, mut each: impl FnMut(
             platform.request_redraw();
         }
         done();
-    });
+    }
 }
 
 impl Shade {
@@ -170,6 +173,13 @@ fn weave(canvas: &Canvas, look: Look, width: f32, height: f32, top: f32, n: usiz
     if let Some(image) = raster_from_data(&info, SkData::new_copy(&dots), cols as usize * 4) {
         canvas.draw_image_rect_with_sampling_options(&image, None, SkRect::from_wh(width, height), SamplingOptions::from(if look == Look::Frost { FilterMode::Linear } else { FilterMode::Nearest }), &Paint::default());
     }
+}
+
+/// A picture of one pixel for each dot. None leaves a dot see-through.
+pub(crate) fn dots(cols: i32, rows: i32, ink: impl Fn(i32, i32) -> Option<u32>) -> Option<freya::engine::prelude::SkImage> {
+    let mut dots = vec![0u8; (cols * rows * 4) as usize];
+    for j in 0..rows { for i in 0..cols { if let Some(c) = ink(i, j) { let at = ((j * cols + i) * 4) as usize; dots[at..at + 4].copy_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]); } } }
+    raster_from_data(&ImageInfo::new((cols, rows), ColorType::RGBA8888, AlphaType::Premul, None), SkData::new_copy(&dots), cols as usize * 4)
 }
 
 /// A small sample of one look.

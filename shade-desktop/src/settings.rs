@@ -39,7 +39,7 @@ impl Component for Settings {
         let wide = |r: Rect| r.margin((0., -8.));
         let page = match tab {
             Tab::Home => Profile { model }.into_element(),
-            Tab::Note => wide(rect().width(Size::fill())).children([("Messages", "Messages"), ("Groups", "Groups"), ("Requests", "New people"), ("Preview", "Show message text"), ("Sound", "Sound"), ("Night", "Quiet from 22 to 7")].map(|(k, text)| switch(text, on(k), flip(k)).into_element())).into_element(),
+            Tab::Note => wide(rect().width(Size::fill())).children([("Messages", "Messages"), ("Groups", "Groups"), ("Requests", "New people"), ("Calls", "Calls"), ("Preview", "Show message text"), ("Sound", "Sound"), ("Night", "Quiet from 22 to 7")].map(|(k, text)| switch(text, on(k), flip(k)).into_element())).into_element(),
             Tab::Priv => {
                 let blocked: Vec<_> = m.chats.iter().filter(|c| m.flag("blocked", &c.id)).cloned().collect();
                 rect().width(Size::fill()).spacing(24.).child(part("Who can message you", pick("reach", &["Everyone", "Friends only"]))).child(part("Delete new messages after", pick("fades", &["Never", "A day", "A week"])))

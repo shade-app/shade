@@ -111,7 +111,8 @@ impl Component for Room {
         let strip = m.edit.as_ref().map(|l| ("Edit message".to_string(), says(l))).or_else(|| m.reply.as_ref().map(|l| (chat.author(l), says(l))));
         let (seek, changing) = (m.seek && !dark, m.edit.is_some());
         let found = chat.clone();
-        let drop_to = id.clone();
+        let (drop_to, call_who) = (id.clone(), id.clone());
+        let callable = model::may_call(&m, &chat);
         let pick = { let id = id.clone(); move |_| {
             let id = id.clone();
             spawn_in_window(async move {
@@ -164,6 +165,7 @@ impl Component for Room {
             .maybe_child((!seek).then(|| rect().width(Size::fill()).height(Size::px(72.)).padding((0., 16., 0., 20.)).horizontal().cross_align(Alignment::Center).content(Content::Flex)
                 .child(rect().width(Size::flex(1.)).horizontal().cross_align(Alignment::Center).spacing(12.).child(picture(face, 44., 15.))
                     .child(rect().child(line(chat.title.clone(), 17., 600, 22., -0.02)).maybe_child(crowd.then(|| line(sub, 14., 400, 19., -0.01).color(hush)))))
+                .maybe_child(callable.then(|| Tool { d: icons::CALL, size: 44., icon: 22., act: (move |_| model::call(model, &call_who)).into() }))
                 .maybe_child(lesson.is_none().then(|| Tool { d: icons::SEARCH, size: 44., icon: 21., act: (move |_| model::seek(model)).into() }))
                 .maybe_child(lesson.is_none().then(|| Tool { d: icons::DOTS, size: 44., icon: 22., act: (move |_| { let mut m = model.write(); m.about = !m.about; }).into() }))
                 .maybe_child(lesson.is_some_and(|s| s < 3).then(|| rect().height(Size::px(44.)).padding((0., 12.)).center().on_press(move |_| model.write().lesson = Some(4)).child(txt("Skip", 16., 500, 20., -0.01).color(0xFFB3B3B3))))))

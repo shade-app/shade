@@ -64,7 +64,7 @@ class SignerApp(private val context: Context, private val app: String, private v
     override suspend fun nip44DecryptAsync(publicKey: PublicKey, payload: String) = request("nip44_decrypt", payload, publicKey, "result")
 
     companion object {
-        private const val ALLOW = """[{"type":"sign_event","kind":0},{"type":"sign_event","kind":13},{"type":"sign_event","kind":10002},{"type":"sign_event","kind":10050},{"type":"sign_event","kind":22242},{"type":"nip44_encrypt"},{"type":"nip44_decrypt"}]"""
+        private const val ALLOW = """[{"type":"sign_event","kind":0},{"type":"sign_event","kind":13},{"type":"sign_event","kind":10002},{"type":"sign_event","kind":10050},{"type":"sign_event","kind":22242},{"type":"sign_event","kind":25050},{"type":"sign_event","kind":25051},{"type":"sign_event","kind":25052},{"type":"sign_event","kind":25053},{"type":"sign_event","kind":25054},{"type":"sign_event","kind":25055},{"type":"nip44_encrypt"},{"type":"nip44_decrypt"}]"""
         private fun find() = Intent(Intent.ACTION_VIEW, "nostrsigner:".toUri())
 
         fun installed(context: Context) = context.packageManager.queryIntentActivities(find(), 0).isNotEmpty()

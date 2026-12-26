@@ -16,14 +16,15 @@
     on(fn) { heard.add(fn); if (shade.early) { shade.early = false; setTimeout(() => fn({ t: 'all' }), 0); } if (shade.later) { const o = shade.later; shade.later = null; setTimeout(() => shade.push(o), 80); } return () => heard.delete(fn); },
     load() {
       const o = JSON.parse(native.boot());
-      Object.assign(shade, { signedIn: o.signedIn, me: o.me || {}, settings: o.settings || {}, code: o.code || null, net: o.net || shade.net, news: o.news || null });
+      Object.assign(shade, { signedIn: o.signedIn, me: o.me || {}, settings: o.settings || {}, code: o.code || null, net: o.net || shade.net, news: o.news || null, calls: !!o.calls, ringing: o.call || null });
       shade.rooms = new Map((o.rooms || []).map((r) => [r.id, r]));
       shade.people = new Map((o.people || []).map((p) => [p.id, p]));
     },
     /** The app came back to the front: catch up on whatever happened meanwhile. */
-    back() { if (!shade.signedIn) return; shade.load(); heard.forEach((fn) => fn({ t: 'all' })); },
+    back() { if (!shade.signedIn) return; shade.load(); heard.forEach((fn) => fn({ t: 'all' })); shadeCall.take({ t: 'call', call: shade.ringing }); },
     push(o) {
       if (o.t === 'answer') { const done = waiting.get(o.id); waiting.delete(o.id); if (done) done(o.answer); return; }
+      if (o.t === 'call' || o.t === 'loud') { if (o.t === 'call') shade.ringing = o.call; if (window.shadeCall) shadeCall.take(o); return; }
       if (o.t === 'room') { shade.rooms.set(o.room.id, o.room); o.people.forEach((p) => shade.people.set(p.id, p)); }
       if (o.t === 'person') shade.people.set(o.person.id, o.person);
       if (o.t === 'net') shade.net = o.net;

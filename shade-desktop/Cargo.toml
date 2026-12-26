@@ -57,6 +57,8 @@ futures = "0.3.34"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 qrcode = { version = "0.15.0", default-features = false }
 rfd = "0.18.0"
+# Calls. The same WebRTC as in the phone app
+libwebrtc = "0.5.2"
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -15,11 +15,12 @@ fn chat(c: &Chat) -> Value {
 fn main() {
     let folder = std::env::args().nth(1).expect("a folder");
     let local = |s: &str| vec![s.to_string()];
-    let setup = Setup { folder: folder.into(), vault: Vault::with_key([7; 32]), lookup: local(&format!("ws://127.0.0.1:{}", port())), inbox: local(&format!("ws://127.0.0.1:{}", port())), hosts: std::env::var("HOSTS").map(|h| h.split(',').map(String::from).collect()).unwrap_or_else(|_| local(&format!("http://127.0.0.1:{}", port() + 1))), news: std::env::var("NEWS").unwrap_or_default(), test: true };
+    let setup = Setup { folder: folder.into(), vault: Vault::with_key([7; 32]), lookup: local(&format!("ws://127.0.0.1:{}", port())), inbox: local(&format!("ws://127.0.0.1:{}", port())), hosts: std::env::var("HOSTS").map(|h| h.split(',').map(String::from).collect()).unwrap_or_else(|_| local(&format!("http://127.0.0.1:{}", port() + 1))), news: std::env::var("NEWS").unwrap_or_default(), calls: std::env::var("CALLS").unwrap_or_default(), test: true };
     let run = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let (e, mut updates) = Engine::open(setup, run.handle().clone()).unwrap();
     run.spawn(async move { while let Some(u) = updates.recv().await { println!("{}", match u {
         Update::Chat(c) => json!({"t": "chat", "chat": chat(&c)}), Update::Toast(t) => json!({"t": "toast", "text": t}), Update::Net(n) => json!({"t": "net", "online": n.online}),
+        Update::Call(c) => json!({"call": c.map(|c| json!({"id": c.id, "who": c.who, "stage": format!("{:?}", c.stage), "why": c.why, "muted": c.muted}))}),
         Update::News(n) => json!({"t": "news", "news": n.map(|n| json!([n.version, n.note, n.urgent, n.hid]))}),
         Update::Me(m) => json!({"t": "me", "name": m.name, "face": m.face}), Update::Person(p) => json!({"t": "person", "name": p.name}), Update::Alert { title, text, .. } => json!({"t": "alert", "title": title, "text": text}),
     }) } });
@@ -52,6 +53,10 @@ fn main() {
             "set" => { e.set_setting(s("key"), c["value"].clone()); json!(true) }
             "look" => { e.look(c["room"].as_str()); json!(true) }
             "size" => json!(e.photos.load(s("id")).map(|d| (d.len(), hex::encode(&d[..3])))),
+            "call" => { e.call(s("who")); json!("ok") }
+            "answer" => { e.answer_call(s("id")); json!("ok") }
+            "hangup" => { e.end_call(s("id")); json!("ok") }
+            "loud" => json!(e.loud()),
             "chats" => json!(e.chats().iter().map(chat).collect::<Vec<_>>()),
             other => json!({"error": other}),
         };
