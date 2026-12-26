@@ -23,6 +23,7 @@ Your data is in `~/Library/Application Support/Shade`, encrypted with a key in t
 - `model.rs` what the window knows, and everything a click can do
 - `window.rs` `room.rs` `panel.rs` `pop.rs` `settings.rs` `welcome.rs` the screens
 - `shade.rs` the shade, `design.rs` colours, text, icons and pictures
+- `call.rs` the call screen, `engine/calls.rs` the call itself
 - `mac.rs` notifications, sound and the password prompt
 - `people.rs` the made-up people
 - `vendor/` two Freya crates with small changes, listed in `vendor/README.md`
@@ -33,6 +34,7 @@ Your data is in `~/Library/Application Support/Shade`, encrypted with a key in t
 - New versions are announced in a signed Nostr event (kind 30078, `d` tag `shade/releases`), read from the same relays every few hours. GitHub is only contacted when you press Update.
 - Relays: who a sealed message is for, roughly when, and your internet address. Not the text or the sender's key.
 - Photo hosts: scrambled bytes and your internet address.
+- Calls: the sound is end-to-end encrypted and always goes through our own relay, so the other person never sees your internet address. The relay sees both addresses, when you talk and for how long. It keeps no log. Call requests follow a proposed standard (NIP-AC, kinds 25050 to 25055 inside kind 21059).
 
 Peek messages and scratch photos are manners, not guarantees. A changed app can keep anything it receives. Nobody outside the project has reviewed the security yet.
 
@@ -42,4 +44,5 @@ Shade is free software under the GNU GPL, version 3 or later. See `LICENSE`. If 
 
 - Shade for Android, whose message handling this follows, is built on parts of Coop, Copyright (C) 2026 Ren Amamiya & other Coop contributors, GPL-3.0-or-later: https://git.reya.info/reya/coop-mobile
 - Freya (MIT, `vendor/LICENSE-freya`), rust-nostr (MIT), and the other crates in `Cargo.toml`
+- WebRTC (BSD) through LiveKit's libwebrtc (Apache-2.0), see `LICENSE-webrtc`
 - The Onest font (OFL, `assets/fonts/OFL.txt`)

@@ -13,7 +13,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 rm -f "$APP/Contents/MacOS/shade" # A copy that is still open keeps working
 cp "$BIN" "$APP/Contents/MacOS/shade"
 cp assets/shade.icns "$APP/Contents/Resources/shade.icns"
-cp LICENSE "$APP/Contents/Resources/LICENSE"
+cp LICENSE LICENSE-webrtc "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

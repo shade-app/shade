@@ -13,8 +13,8 @@ android {
         applicationId = "app.shade.chat"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "2.5.0"
+        versionCode = 12
+        versionName = "2.6.0"
     }
     signingConfigs {
         if (signing != null) create("own") {
